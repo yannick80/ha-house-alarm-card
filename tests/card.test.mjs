@@ -1,0 +1,300 @@
+// Card tests: `node --test tests/*.mjs` – no npm dependencies.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const SOURCE = readFileSync(new URL("../dist/house-alarm-card.js", import.meta.url), "utf8");
+
+// ------------------------------------------------------------ minimal DOM stub
+
+class FakeEl {
+  constructor(tag = "div") {
+    this.tagName = tag.toUpperCase();
+    this.className = "";
+    this._text = "";
+    this.attributes = {};
+    this.children = [];
+    this.listeners = {};
+    const props = {};
+    this.style = { setProperty: (k, v) => (props[k] = v), getPropertyValue: (k) => props[k] || "", _props: props };
+  }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
+  set innerHTML(v) { this.children = []; this._text = ""; }
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  getAttribute(k) { return this.attributes[k]; }
+  addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
+  click() { (this.listeners.click || []).forEach((fn) => fn({})); }
+  appendChild(c) { this.children.push(c); return c; }
+  matches(sel) {
+    if (sel.startsWith(".")) return sel.slice(1).split(".").every((c) => this.className.split(" ").includes(c));
+    return this.tagName === sel.toUpperCase();
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (n) => n.children.forEach((c) => { if (c.matches(sel)) out.push(c); walk(c); });
+    walk(this);
+    return out;
+  }
+  querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+}
+
+function makeContext(extra = {}) {
+  const registry = new Map();
+  class HTMLElement {
+    constructor() { this.dispatched = []; this.children = []; }
+    attachShadow() { this.shadowRoot = new FakeEl("#shadow"); return this.shadowRoot; }
+    dispatchEvent(ev) { this.dispatched.push(ev); return true; }
+    appendChild(c) { this.children.push(c); return c; }
+  }
+  const ctx = {
+    console: { info() {}, error(...a) { ctx.__errors.push(a); }, warn() {} },
+    __errors: [],
+    HTMLElement,
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init && init.detail; } },
+    customElements: {
+      get: (t) => registry.get(t),
+      define: (t, c) => { if (registry.has(t)) throw new Error(`already defined: ${t}`); registry.set(t, c); },
+      whenDefined: () => new Promise(() => {}),
+    },
+    document: { createElement: (t) => { const C = registry.get(t); return C ? new C() : new FakeEl(t); } },
+    setInterval: () => 1,
+    clearInterval: () => {},
+    Intl, Date, Math, JSON, Number, String, Object, Array, Promise, Error, RegExp, Set, parseFloat, isFinite,
+    ...extra,
+  };
+  ctx.window = ctx;
+  return vm.createContext(ctx);
+}
+
+// Date.now fixed to NOW (defined below, read at call time)
+const FixedDate = class extends Date {};
+FixedDate.now = () => NOW;
+
+function loadCard() {
+  const ctx = makeContext({ module: { exports: {} }, Date: FixedDate });
+  vm.runInContext(SOURCE, ctx, { filename: "house-alarm-card.js" });
+  return ctx;
+}
+
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+// ------------------------------------------------------------ mock hass
+
+// Local times on Tuesday, 8 December 2026
+const NOW = new Date(2026, 11, 8, 12, 10).getTime();
+const at = (d, h, m) => new Date(2026, 11, d, h, m).toISOString();
+const ID = "alarm_control_panel.alarmanlage";
+
+function mkHass(state = "disarmed", opts = {}) {
+  const lang = opts.lang || "de";
+  return {
+    locale: { language: lang }, language: lang,
+    states: {
+      [ID]: { entity_id: ID, state, last_changed: opts.changed || at(8, 7, 42), attributes: { friendly_name: "Alarmanlage", ...(opts.attrs || {}) } },
+      "light.flur": { entity_id: "light.flur", state: "on", attributes: {} },
+    },
+  };
+}
+
+function render(config, hass) {
+  const ctx = loadCard();
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  card.setConfig(config);
+  card.hass = hass;
+  const c = card.shadowRoot.querySelector("ha-card");
+  const q = (s) => { const e = c.querySelector(s); return e && e.textContent; };
+  return { card, root: c, cls: c.className, name: q(".name"), since: q(".since"), pill: q(".pill"),
+    icon: c.querySelector("ha-icon") && c.querySelector("ha-icon").getAttribute("icon"), color: c.style.getPropertyValue("--c") };
+}
+
+// ------------------------------------------------------------ old WebViews
+
+test("card evaluates as a classic script in one shared context, twice", () => {
+  const ctx = makeContext();
+  vm.runInContext(SOURCE, ctx);
+  vm.runInContext(SOURCE, ctx);
+  assert.ok(ctx.customElements.get("house-alarm-card"));
+  assert.ok(ctx.customElements.get("house-alarm-card-editor"));
+  assert.equal(ctx.window.customCards.filter((c) => c.type === "house-alarm-card").length, 1);
+});
+
+test("source uses no syntax newer than ES2019", () => {
+  const code = SOURCE.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  const forbidden = [
+    [/\?\.(?!\d)/, "optional chaining ?."],
+    [/\?\?/, "nullish coalescing ??"],
+    [/(\|\||&&)=/, "logical assignment"],
+    [/\.at\(/, ".at()"],
+    [/\.replaceAll\(/, "replaceAll"],
+    [/\.replaceChildren\(/, "replaceChildren"],
+    [/this\.#\w|^\s*(static\s+)?#\w+\s*[=(;]/m, "#private class members"],
+    [/\(\?<[=!]/, "regex lookbehind"],
+  ];
+  for (const [re, name] of forbidden) assert.doesNotMatch(code, re, `forbidden syntax: ${name}`);
+});
+
+test("whole file is wrapped in its own function scope", () => {
+  const code = SOURCE.replace(/^\s*\/\*[\s\S]*?\*\/\s*/, "").trim();
+  assert.match(code, /^\(function \(\) \{/);
+  assert.match(code, /\}\)\(\);$/);
+});
+
+test("every color-mix() has a plain fallback right before it, no gap or inset", () => {
+  const lines = SOURCE.split("\n");
+  let count = 0;
+  lines.forEach((line, i) => {
+    const m = line.match(/^\s*([a-z-]+)\s*:.*color-mix\(/);
+    if (!m) return;
+    count++;
+    const prev = lines.slice(0, i).reverse().find((l) => l.trim() !== "");
+    assert.ok(prev && new RegExp(`^\\s*${m[1]}\\s*:`).test(prev) && !/color-mix\(/.test(prev), `no fallback before line ${i + 1}`);
+  });
+  assert.ok(count > 0);
+  assert.doesNotMatch(SOURCE, /^\s*(gap|inset)\s*:/m);
+});
+
+// ------------------------------------------------------------ states
+
+test("disarmed: green badge with since time", () => {
+  const { model } = loadCard().module.exports;
+  assert.deepEqual(plain(model(mkHass(), { entity: ID }, NOW)), {
+    entity: ID, name: "Alarmanlage", icon: "mdi:shield-off-outline", tone: "good", alarm: false, label: "Deaktiviert", since: "seit 7:42",
+  });
+});
+
+test("armed states, arming and pending have their own look", () => {
+  const { model } = loadCard().module.exports;
+  const look = (s) => { const d = model(mkHass(s), { entity: ID }, NOW); return [d.label, d.tone, d.icon, d.alarm]; };
+  assert.deepEqual(look("armed_home"), ["Scharf · Zuhause", "warn", "mdi:shield-home", false]);
+  assert.deepEqual(look("armed_night"), ["Scharf · Nacht", "warn", "mdi:shield-moon", false]);
+  assert.deepEqual(look("armed_away"), ["Scharf · Abwesend", "bad", "mdi:shield-lock", false]);
+  assert.deepEqual(look("armed_vacation"), ["Scharf · Urlaub", "bad", "mdi:shield-airplane", false]);
+  assert.deepEqual(look("armed_custom_bypass"), ["Scharf · Eigene", "warn", "mdi:security", false]);
+  assert.deepEqual(look("arming"), ["Wird scharf", "warn", "mdi:shield-sync", false]);
+  assert.deepEqual(look("disarming"), ["Wird deaktiviert", "good", "mdi:shield-sync", false]);
+  assert.deepEqual(look("pending"), ["Eingangsverzögerung", "bad", "mdi:shield-alert", false]);
+  assert.deepEqual(look("triggered"), ["ALARM", "bad", "mdi:bell-ring", true]);
+});
+
+test("unavailable and unknown are grey and show no since", () => {
+  const { model } = loadCard().module.exports;
+  for (const [s, label] of [["unavailable", "Nicht verfügbar"], ["unknown", "Unbekannt"]]) {
+    const d = model(mkHass(s), { entity: ID }, NOW);
+    assert.equal(d.label, label);
+    assert.equal(d.tone, "off");
+    assert.equal(d.since, "");
+  }
+});
+
+test("English labels and times", () => {
+  const { model } = loadCard().module.exports;
+  const d = model(mkHass("armed_away", { lang: "en" }), { entity: ID }, NOW);
+  assert.equal(d.label, "Armed · Away");
+  assert.match(d.since, /^since 7:42\sAM$/);
+});
+
+test("since: a date before today, hidden with show_since: false, never in the future", () => {
+  const { model } = loadCard().module.exports;
+  assert.equal(model(mkHass("armed_away", { changed: at(5, 22, 10) }), { entity: ID }, NOW).since, "seit 5.12.");
+  assert.equal(model(mkHass("armed_away", { changed: at(5, 22, 10), lang: "en" }), { entity: ID }, NOW).since, "since Dec 5");
+  assert.equal(model(mkHass(), { entity: ID, show_since: false }, NOW).since, "");
+  assert.equal(model(mkHass("disarmed", { changed: at(9, 7, 0) }), { entity: ID }, NOW).since, "");
+  assert.equal(model(mkHass("disarmed", { changed: "nonsense" }), { entity: ID }, NOW).since, "");
+});
+
+test("name and icon from the config win", () => {
+  const { model } = loadCard().module.exports;
+  const d = model(mkHass(), { entity: ID, name: "Haus", icon: "mdi:home-lock" }, NOW);
+  assert.equal(d.name, "Haus");
+  assert.equal(d.icon, "mdi:home-lock");
+  const hass = mkHass();
+  delete hass.states[ID].attributes.friendly_name;
+  assert.equal(model(hass, { entity: ID }, NOW).name, "Alarmanlage");
+  assert.equal(model(mkHass("disarmed", { lang: "en", attrs: { friendly_name: "" } }), { entity: ID }, NOW).name, "Alarm");
+});
+
+test("unknown state names come from formatEntityState, else the raw state", () => {
+  const { model } = loadCard().module.exports;
+  const hass = mkHass("armed_special");
+  assert.equal(model(hass, { entity: ID }, NOW).label, "armed_special");
+  hass.formatEntityState = () => "Sonder";
+  assert.equal(model(hass, { entity: ID }, NOW).label, "Sonder");
+});
+
+// ------------------------------------------------------------ card
+
+test("rendered row: badge, name, since, pill; tap opens more-info", () => {
+  const r = render({ entity: ID }, mkHass());
+  assert.equal(r.name, "Alarmanlage");
+  assert.equal(r.since, "seit 7:42");
+  assert.equal(r.pill, "Deaktiviert");
+  assert.equal(r.icon, "mdi:shield-off-outline");
+  assert.match(r.color, /--ha-good/);
+  assert.equal(r.cls, "");
+  r.root.click();
+  const ev = r.card.dispatched[0];
+  assert.equal(ev.type, "hass-more-info");
+  assert.equal(ev.detail.entityId, ID);
+});
+
+test("triggered paints the whole row", () => {
+  const r = render({ entity: ID }, mkHass("triggered"));
+  assert.equal(r.cls, "alarm");
+  assert.equal(r.pill, "ALARM");
+  assert.match(r.color, /--ha-bad/);
+});
+
+test("hints without entity and for a missing entity, no silent empty card", () => {
+  const a = render({}, mkHass());
+  assert.equal(a.cls, "hint");
+  assert.match(a.root.textContent, /alarm_control_panel/);
+  const b = render({ entity: "alarm_control_panel.weg" }, mkHass());
+  assert.match(b.root.textContent, /alarm_control_panel\.weg nicht gefunden/);
+});
+
+test("invalid config is rejected", () => {
+  const ctx = loadCard();
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  assert.throws(() => card.setConfig("x"), /Invalid/);
+  assert.throws(() => card.setConfig({ entity: "light.flur" }), /alarm_control_panel/);
+  card.setConfig({});
+});
+
+test("render errors are shown inside the card", () => {
+  const ctx = loadCard();
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  card.setConfig({ entity: ID });
+  const hass = mkHass();
+  Object.defineProperty(hass, "states", { get() { throw new Error("boom"); } });
+  card.hass = hass;
+  const c = card.shadowRoot.querySelector("ha-card");
+  assert.equal(c.className, "warning");
+  assert.match(c.textContent, /boom/);
+});
+
+test("one row in sections, stub config picks the first alarm panel", () => {
+  const ctx = loadCard();
+  const Card = ctx.customElements.get("house-alarm-card");
+  const card = new Card();
+  assert.deepEqual(plain(card.getGridOptions()), { columns: 6, min_columns: 3, rows: 1, min_rows: 1, max_rows: 1 });
+  assert.deepEqual(plain(card.getLayoutOptions()), { grid_columns: 2, grid_rows: 1 });
+  assert.equal(card.getCardSize(), 1);
+  assert.deepEqual(plain(Card.getStubConfig(mkHass())), { entity: ID });
+  assert.deepEqual(plain(Card.getStubConfig({ states: {} })), {});
+});
+
+// ------------------------------------------------------------ editor
+
+test("editor: alarm panels only, drops empty values and the default", () => {
+  const ctx = loadCard();
+  const ed = new (ctx.customElements.get("house-alarm-card-editor"))();
+  ed.setConfig({ type: "custom:house-alarm-card", entity: ID });
+  const schema = plain(ed._schema());
+  assert.deepEqual(schema[0].selector.entity.filter, [{ domain: "alarm_control_panel" }]);
+  ed._onFormValue({ entity: ID, name: "", show_since: true });
+  assert.deepEqual(plain(ed.dispatched[0].detail.config), { type: "custom:house-alarm-card", entity: ID });
+  ed._onFormValue({ entity: ID, name: "Haus", show_since: false });
+  assert.deepEqual(plain(ed.dispatched[1].detail.config), { type: "custom:house-alarm-card", entity: ID, name: "Haus", show_since: false });
+});
