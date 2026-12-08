@@ -1,0 +1,91 @@
+<!doctype html>
+<!-- Renders the README preview images: the real card from dist/ with mocked
+     ha-card / ha-icon and a mocked hass object. Not Home Assistant itself.
+     The clock is fixed to Tuesday, 8 December 2026, 12:10.
+
+     Parameters:  ?lang=en|de
+
+     Regenerate the images from the repo root:  sh docs/render-previews.sh -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font-family: Roboto, -apple-system, "Segoe UI", sans-serif; display: flex; }
+  .theme { flex: none; padding: 16px; }
+  .theme h3 { margin: 0 4px 8px; font-size: 13px; font-weight: 400; color: var(--secondary-text-color); }
+  /* one row of a sections dashboard is 56 px high */
+  .theme house-alarm-card { display: block; height: 56px; margin-bottom: 8px; }
+  .wide { width: 470px; }
+  .light {
+    background: #f2f2f2; --card-background-color: #fff; --ha-card-border-color: #e0e0e0;
+    --primary-text-color: #212121; --secondary-text-color: #727272; --divider-color: #e0e0e0;
+  }
+  .dark {
+    background: #111; --card-background-color: #1c1c1c; --ha-card-border-color: #2c2c2c;
+    --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b; --divider-color: #2c2c2c;
+  }
+  .theme { --success-color: #43a047; --warning-color: #ffa600; --error-color: #db4437; --info-color: #039be5; }
+</style>
+</head>
+<body>
+<script type="module">
+  import * as mdi from "https://cdn.jsdelivr.net/npm/@mdi/js@7.4.47/mdi.js";
+  const toKey = (name) => "mdi" + name.replace("mdi:", "").split("-").map((p) => p[0].toUpperCase() + p.slice(1)).join("");
+
+  customElements.define("ha-card", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML =
+        `<style>:host{display:block;background:var(--ha-card-background,var(--card-background-color));border:1px solid var(--ha-card-border-color);border-radius:12px}</style><slot></slot>`;
+    }
+  });
+  customElements.define("ha-icon", class extends HTMLElement {
+    static get observedAttributes() { return ["icon"]; }
+    attributeChangedCallback() {
+      this.style.display = "inline-flex";
+      const s = "var(--mdc-icon-size, 24px)";
+      this.innerHTML = `<svg viewBox="0 0 24 24" style="width:${s};height:${s};display:block;fill:currentColor"><path d="${mdi[toKey(this.getAttribute("icon"))] || ""}"/></svg>`;
+    }
+  });
+
+  const NOW = new Date(2026, 11, 8, 12, 10).getTime();
+  Date.now = () => NOW;
+  await import("../dist/house-alarm-card.js");
+
+  const lang = new URLSearchParams(location.search).get("lang") === "de" ? "de" : "en";
+  const name = lang === "de" ? "Alarmanlage" : "Alarm";
+  const at = (d, h, m) => new Date(2026, 11, d, h, m).toISOString();
+  const hass = (state, changed) => ({
+    locale: { language: lang }, language: lang,
+    states: { "alarm_control_panel.home": { state, last_changed: changed, attributes: { friendly_name: name } } },
+  });
+  const ROWS = [
+    ["disarmed", at(8, 7, 42)],
+    ["armed_home", at(7, 22, 10)],
+    ["armed_away", at(8, 8, 5)],
+    ["arming", at(8, 12, 9)],
+    ["triggered", at(8, 12, 8)],
+  ];
+  const T = lang === "de"
+    ? { light: "Hell · 6 Spalten · 1 Reihe", dark: "Dunkel · 6 Spalten · 1 Reihe" }
+    : { light: "Light · 6 columns · 1 row", dark: "Dark · 6 columns · 1 row" };
+
+  function column(cls, title) {
+    const col = document.createElement("div");
+    col.className = `theme ${cls}`;
+    const h = document.createElement("h3");
+    h.textContent = title;
+    col.appendChild(h);
+    for (const [state, changed] of ROWS) {
+      const card = document.createElement("house-alarm-card");
+      card.setConfig({ entity: "alarm_control_panel.home" });
+      col.appendChild(card);
+      card.hass = hass(state, changed);
+    }
+    document.body.appendChild(col);
+  }
+  column("light wide", T.light);
+  column("dark wide", T.dark);
+</script>
+</body>
+</html>

@@ -1,3 +1,106 @@
+<p align="center">
+  <a href="https://my.home-assistant.io/redirect/marketplace_repository/?owner=yannick80&repository=ha-house-alarm-card&category=plugin">
+    <img alt="Open in the Home Assistant Marketplace" src="https://my.home-assistant.io/badges/marketplace_repository.svg"/>
+  </a>
+</p>
+<p align="center">
+  <a href="https://github.com/yannick80/ha-house-alarm-card/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/yannick80/ha-house-alarm-card?label=release"/></a>
+  <a href="https://www.home-assistant.io"><img alt="HA 2024.12+" src="https://img.shields.io/badge/HA-2024.12%2B-blue.svg"/></a>
+  <a href="https://github.com/yannick80/ha-house-alarm-card/actions/workflows/validate.yml"><img alt="Validate" src="https://img.shields.io/github/actions/workflow/status/yannick80/ha-house-alarm-card/validate.yml?branch=main&label=validate"/></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/yannick80/ha-house-alarm-card.svg"/></a>
+</p>
+
 # House Alarm Card
 
-Home Assistant dashboard card for an alarm panel in one row. Work in progress.
+A Home Assistant dashboard card that shows your alarm panel in **one row**: name, since when, and the state as a coloured badge. Tap it for Home Assistant's own dialog with the keypad to arm or disarm.
+
+Made for wall displays where every row counts, and to sit next to the [House Openings](https://github.com/yannick80/ha-house-openings-card), [House Climate](https://github.com/yannick80/ha-house-climate-card) and [House Weather](https://github.com/yannick80/ha-house-weather-card) cards.
+
+![The card in light and dark theme: disarmed, armed home, armed away, arming and alarm](docs/preview.png)
+
+<!-- ha-marketplace:exclude-start -->
+**Contents:**
+[What the card shows](#what-the-card-shows) ·
+[Before you start](#before-you-start) ·
+[Installation](#installation) ·
+[Add the card](#add-the-card) ·
+[Options](#options) ·
+[For developers](#for-developers)
+<!-- ha-marketplace:exclude-end -->
+
+## What the card shows
+
+| State | Badge | Colour |
+|---|---|---|
+| `disarmed` | *Disarmed* | green |
+| `armed_home`, `armed_night`, `armed_custom_bypass` | *Armed · Home*, *Armed · Night*, *Armed · Custom* | orange |
+| `armed_away`, `armed_vacation` | *Armed · Away*, *Armed · Vacation* | red |
+| `arming` / `disarming` | *Arming* / *Disarming* | orange / green |
+| `pending` | *Pending* (entry delay) | red |
+| `triggered` | *ALARM*, the whole row turns red and its border pulses | red |
+| `unavailable`, `unknown` | *Unavailable*, *Unknown* | grey |
+
+Next to the name: *since 7:42 AM* today, *since Dec 5* before (from the state's `last_changed`).
+The card is one row high and 6 columns wide in a sections dashboard; below 300 px the *since* text gives way.
+
+<details>
+<summary>German interface (Deutsch)</summary>
+
+![Die Karte auf Deutsch, helles und dunkles Theme](docs/preview-de.png)
+
+</details>
+
+## Before you start
+
+- [ ] **Home Assistant 2024.12 or newer.**
+- [ ] **An `alarm_control_panel` entity**, from any integration (Homematic IP, Ajax, Manual alarm, …).
+
+<!-- ha-marketplace:exclude-start -->
+## Installation
+
+### Home Assistant 2026.11 and newer (Marketplace)
+
+[![Open Marketplace repository on My Home Assistant](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=yannick80&repository=ha-house-alarm-card&category=plugin)
+
+Or go to **Settings** > **Marketplace** > **Add from link**, enter `https://github.com/yannick80/ha-house-alarm-card` (type **Dashboard**), install, and reload the browser.
+
+### Home Assistant 2026.10 and older (HACS)
+
+[![Open in HACS on My Home Assistant](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=yannick80&repository=ha-house-alarm-card&category=plugin)
+
+In HACS, add `https://github.com/yannick80/ha-house-alarm-card` as a custom repository of type **Dashboard**, download it, and reload the browser.
+
+### Manual installation
+
+1. Download `house-alarm-card.js` from the [latest release](https://github.com/yannick80/ha-house-alarm-card/releases/latest) to `config/www/`.
+2. Under **Settings** > **Dashboards** > three dots > **Resources**, add `/local/house-alarm-card.js?v=0.1.0` as **JavaScript module**.
+3. Reload the browser. Raise the `?v=` number after each update.
+<!-- ha-marketplace:exclude-end -->
+
+## Add the card
+
+Search for **House Alarm** in the card picker and pick your alarm panel.
+
+```yaml
+type: custom:house-alarm-card
+entity: alarm_control_panel.alarmanlage
+```
+
+## Options
+
+| Option | Default | Description |
+|---|---|---|
+| `entity` | – | **Required.** The `alarm_control_panel` entity |
+| `name` | friendly name of the entity | Text in the row |
+| `icon` | by state | Fixed icon instead of the state icon |
+| `show_since` | `true` | `false` hides *since 7:42* |
+
+## For developers
+
+One plain JavaScript file, `dist/house-alarm-card.js`, no build step or dependencies. Tests need only Node.js 22: `node --test tests/*.mjs`. Preview images: `sh docs/render-previews.sh` (Google Chrome and Python 3). See [AGENTS.md](AGENTS.md) and [CHANGELOG.md](CHANGELOG.md).
+
+Icons from [Material Design Icons](https://pictogrammers.com/library/mdi/).
+
+## License
+
+[MIT](LICENSE)
