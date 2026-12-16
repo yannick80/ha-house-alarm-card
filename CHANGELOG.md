@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+## 0.2.0 - 2026-12-16
+
 ### Added
 
 - Disarm keypad: with `keypad_trigger` (for example a wall display button),
