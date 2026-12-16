@@ -94,6 +94,29 @@ entity: alarm_control_panel.alarmanlage
 | `name` | friendly name of the entity | Text in the row |
 | `icon` | by state | Fixed icon instead of the state icon |
 | `show_since` | `true` | `false` hides *since 7:42* |
+| `keypad_trigger` | – | Entity whose change opens the card's own disarm keypad, e.g. a wall display button (`event.…`), an `input_button` or a `button` |
+| `keypad_users` | everyone | Only these Home Assistant users (name or ID) get the keypad |
+
+## Disarm keypad on a button press
+
+Press a button next to the wall display, and the display shows a keypad to disarm the alarm:
+
+```yaml
+type: custom:house-alarm-card
+entity: alarm_control_panel.alarmanlage
+keypad_trigger: event.shellywalldisplay_taste_4
+keypad_users:
+  - eg-main-walldisplay
+```
+
+- The keypad opens when `keypad_trigger` changes while the alarm is armed, pending or triggered, and only if the press is at most 60 seconds old. A reload or reconnect long after the press, or a Home Assistant restart, stays quiet.
+- It shows digits for a numeric `code_format`, a text field for a text code, and just a **Disarm** button if the panel needs no code. The code goes to `alarm_control_panel.alarm_disarm`. The card never stores or logs it.
+- Wrong codes show *Wrong code*, a locked panel shows *Too many wrong codes* (with the [HCU integration's alarm code](https://github.com/Ediminator/homematicip-hcu)), and other errors show their message.
+- It closes after a successful disarm, after 60 seconds without input, with *Cancel*, Escape or a tap outside, and when the alarm is disarmed elsewhere.
+- Every screen that shows the card reacts to the trigger, so use `keypad_users` to keep the keypad on the wall display.
+- The card is only the input. Whether a code is needed and whether it is right is decided by the alarm panel in Home Assistant, so the check also holds for anything else that calls `alarm_disarm`.
+
+Tapping the row still opens Home Assistant's own dialog, which asks for the code itself.
 
 ## For developers
 

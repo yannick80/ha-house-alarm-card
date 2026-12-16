@@ -40,8 +40,15 @@ README.md, CHANGELOG.md, LICENSE
 - Registration guarded (`customElements.get`, `window.customCards` by type).
 - Render errors are caught and shown in the card (`_safeUpdate`).
 - DOM built with `createElement`; names only via `textContent`.
-- The card never calls services; arming and disarming happen in HA's
-  more-info dialog (keypad, code handling).
+- Tapping the row opens HA's more-info dialog (keypad, code handling).
+  The only service the card calls is `alarm_control_panel.alarm_disarm`
+  from its own keypad, which opens on a fresh change of `keypad_trigger`
+  (≤ 60 s old, alarm disarmable, `keypad_users`). The code is never stored,
+  shown or logged; the alarm panel decides whether it is right.
+- The keypad lives in its own shadow host on `document.body` (fixed overlay,
+  no `<dialog>`), so the card's re-renders and its container query never
+  touch it. It closes on success, 60 s idle, cancel, Escape, outside tap,
+  disarm elsewhere and disconnect.
 - One row: fixed 56 px in sections (`rows: 1`, min and max 1). Narrow
   (< 300 px, container query) hides *since*.
 - Look per state in `LOOK` (icon, tone good/warn/bad, `alarm` for the red
@@ -55,6 +62,9 @@ README.md, CHANGELOG.md, LICENSE
 ## Tests
 
 `node --test tests/*.mjs` (Node 22, no dependencies).
+
+Keypad check: `docs/keypad-demo.html` (mock hass, code 4711, `?dark`,
+`?lang=en`, `?format=number|text|none`).
 
 Visual check: `docs/preview.html` with mocked `ha-card`/`ha-icon`, light and
 dark, clock fixed to Tuesday 8 Dec 2026 12:10 (`sh docs/render-previews.sh`).
