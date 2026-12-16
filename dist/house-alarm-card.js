@@ -2,6 +2,8 @@
  * House Alarm Card – a Home Assistant dashboard card that shows an alarm
  * control panel in a single row: name, since when, and the state as a
  * coloured badge. Tap opens Home Assistant's dialog with the keypad.
+ * Optionally a trigger entity (a wall display button, an input_button) opens
+ * the card's own disarm keypad on the screen that shows the card.
  * https://github.com/yannick80/ha-house-alarm-card
  *
  * Plain custom element, no build step and no dependencies.
@@ -29,6 +31,15 @@ const LOOK = {
 };
 const OFF_LOOK = { icon: "mdi:shield-remove-outline", tone: "off" };
 
+// States in which the disarm keypad makes sense
+const DISARMABLE = ["armed_home", "armed_night", "armed_away", "armed_vacation", "armed_custom_bypass", "arming", "pending", "triggered"];
+// A trigger older than this (or from the future) does not open the keypad,
+// so a reconnect or a page reload long after the press stays quiet.
+const TRIGGER_WINDOW_MS = 60000;
+// The keypad closes itself after this long without input.
+const KEYPAD_IDLE_MS = 60000;
+const CODE_MAX_LENGTH = 12;
+
 const STRINGS = {
   de: {
     name: "Alarmanlage",
@@ -49,10 +60,22 @@ const STRINGS = {
     since: "seit {v}",
     no_entity: "Bitte eine Alarmanlage auswählen (alarm_control_panel).",
     missing: "Entität {e} nicht gefunden",
+    keypad: {
+      title: "Alarm deaktivieren",
+      code: "Code eingeben",
+      disarm: "Deaktivieren",
+      cancel: "Abbrechen",
+      clear: "Löschen",
+      wrong: "Falscher Code",
+      locked: "Zu viele falsche Codes. Bitte später erneut versuchen.",
+      failed: "Deaktivieren fehlgeschlagen",
+    },
     editor: {
       entity: "Alarmanlage",
       name: "Name (leer = Name der Entität)",
       show_since: "„seit …“ anzeigen",
+      keypad_trigger: "Tastenfeld öffnen bei (z. B. Taste am Wanddisplay)",
+      keypad_users: "Tastenfeld nur für diese Benutzer (leer = alle)",
     },
   },
   en: {
@@ -74,10 +97,22 @@ const STRINGS = {
     since: "since {v}",
     no_entity: "Please pick an alarm panel (alarm_control_panel).",
     missing: "Entity {e} not found",
+    keypad: {
+      title: "Disarm alarm",
+      code: "Enter code",
+      disarm: "Disarm",
+      cancel: "Cancel",
+      clear: "Clear",
+      wrong: "Wrong code",
+      locked: "Too many wrong codes. Please try again later.",
+      failed: "Disarming failed",
+    },
     editor: {
       entity: "Alarm panel",
       name: "Name (empty = entity name)",
       show_since: "Show “since …”",
+      keypad_trigger: "Open the keypad on (e.g. a wall display button)",
+      keypad_users: "Keypad only for these users (empty = everyone)",
     },
   },
 };
@@ -154,6 +189,59 @@ function model(hass, config, now) {
     label,
     since,
   };
+}
+
+// ------------------------------------------------------------ keypad logic
+
+// "number" -> digit keypad, "text" -> text field, "none" -> confirm button
+function keypadKind(st) {
+  const f = st && st.attributes && st.attributes.code_format;
+  if (f === "number") return "number";
+  return f ? "text" : "none";
+}
+
+// When the trigger fired: event, button and input_button entities hold the
+// time of the last press as their state, which survives a restart (unlike
+// last_changed). Anything else falls back to last_changed.
+function triggerTime(st) {
+  if (!st || st.state === "unavailable" || st.state === "unknown") return NaN;
+  const t = Date.parse(st.state);
+  return isFinite(t) && /^\d{4}-\d\d-\d\dT/.test(String(st.state)) ? t : Date.parse(st.last_changed);
+}
+
+function triggerSignature(st) {
+  return st ? `${st.state}|${st.last_changed}` : "";
+}
+
+function userAllowed(hass, users) {
+  if (!users) return true;
+  const list = (Array.isArray(users) ? users : [users]).map((u) => String(u).toLowerCase());
+  if (!list.length) return true;
+  const u = hass && hass.user;
+  if (!u) return false;
+  return list.indexOf(String(u.name || "").toLowerCase()) !== -1 || list.indexOf(String(u.id || "").toLowerCase()) !== -1;
+}
+
+// Should this hass update open the keypad? `prevSig` is the trigger's last
+// seen signature (undefined on the first update after loading).
+function shouldOpenKeypad(hass, config, prevSig, now) {
+  if (!config.keypad_trigger || !config.entity || !hass || !hass.states) return false;
+  const trig = hass.states[config.keypad_trigger];
+  const sig = triggerSignature(trig);
+  if (!trig || sig === prevSig) return false;
+  const t = triggerTime(trig);
+  if (!isFinite(t) || now - t > TRIGGER_WINDOW_MS || t - now > TRIGGER_WINDOW_MS) return false;
+  const alarm = hass.states[config.entity];
+  if (!alarm || DISARMABLE.indexOf(String(alarm.state)) === -1) return false;
+  return userAllowed(hass, config.keypad_users);
+}
+
+// Text for a failed disarm call; the HCU integration sends translation keys.
+function codeError(err, t) {
+  const key = err && (err.translation_key || (err.error && err.error.translation_key));
+  if (key === "alarm_code_invalid" || key === "invalid_code") return t.keypad.wrong;
+  if (key === "alarm_code_locked") return t.keypad.locked;
+  return (err && err.message) || t.keypad.failed;
 }
 
 // ------------------------------------------------------------ DOM helpers
@@ -248,6 +336,63 @@ const STYLE = `
   }
 `;
 
+const KEYPAD_STYLE = `
+  .veil {
+    position: fixed;
+    top: 0; right: 0; bottom: 0; left: 0;
+    z-index: 9999;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.55);
+    font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, sans-serif));
+  }
+  .pad {
+    width: 300px;
+    max-width: calc(100vw - 32px);
+    box-sizing: border-box;
+    padding: 20px;
+    border-radius: 24px;
+    background: var(--ha-card-background, var(--card-background-color, #fff));
+    color: var(--primary-text-color, #212121);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  }
+  .title { font-size: 20px; text-align: center; margin: 0 0 4px; }
+  .entity { font-size: 13px; text-align: center; color: var(--secondary-text-color, #727272); margin-bottom: 10px; }
+  .dots { height: 30px; text-align: center; font-size: 28px; letter-spacing: 8px; line-height: 30px; }
+  .dots.empty { font-size: 14px; letter-spacing: 0; color: var(--secondary-text-color, #727272); }
+  .msg { min-height: 20px; text-align: center; font-size: 14px; color: var(--error-color, #db4437); margin: 4px 0 8px; }
+  .keys { display: flex; flex-wrap: wrap; justify-content: space-between; }
+  button {
+    font: inherit;
+    border: none;
+    cursor: pointer;
+    border-radius: 16px;
+    color: var(--primary-text-color, #212121);
+    background: rgba(127, 127, 127, 0.15);
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:active { background: rgba(127, 127, 127, 0.35); }
+  button[disabled] { opacity: 0.45; cursor: default; }
+  .keys button { width: 31%; height: 60px; margin-bottom: 8px; font-size: 26px; }
+  .keys button.small { font-size: 15px; }
+  input {
+    width: 100%;
+    box-sizing: border-box;
+    font: inherit;
+    font-size: 18px;
+    padding: 10px 12px;
+    margin-bottom: 8px;
+    border-radius: 12px;
+    border: 1px solid var(--divider-color, #ccc);
+    color: inherit;
+    background: transparent;
+  }
+  .actions { display: flex; justify-content: space-between; margin-top: 4px; }
+  .actions button { width: 48%; height: 48px; font-size: 16px; }
+  .actions button.go { color: #fff; background: var(--error-color, #db4437); }
+`;
+
 const TONES = {
   good: "var(--ha-good)",
   warn: "var(--ha-warn)",
@@ -286,7 +431,10 @@ class HouseAlarmCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
-    if (this._config) this._safeUpdate();
+    if (this._config) {
+      this._safeUpdate();
+      this._checkKeypad();
+    }
   }
 
   get hass() {
@@ -315,6 +463,154 @@ class HouseAlarmCard extends HTMLElement {
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    this._closeKeypad();
+  }
+
+  // ---------------------------------------------------------- keypad
+
+  _checkKeypad() {
+    const hass = this._hass;
+    const config = this._config;
+    if (!config.keypad_trigger) return;
+    const prev = this._triggerSig;
+    const trig = hass && hass.states && hass.states[config.keypad_trigger];
+    this._triggerSig = triggerSignature(trig);
+    if (this._keypad) {
+      // Disarmed elsewhere (or the panel went away): nothing left to do here.
+      const alarm = hass && hass.states && hass.states[config.entity];
+      if (!alarm || DISARMABLE.indexOf(String(alarm.state)) === -1) this._closeKeypad();
+      else if (keypadKind(alarm) !== this._keypad.kind) this._renderKeypad();
+      return;
+    }
+    if (shouldOpenKeypad(hass, config, prev, Date.now())) this._openKeypad();
+  }
+
+  _openKeypad() {
+    if (this._keypad || !document.body) return;
+    const host = document.createElement("div");
+    host.setAttribute("data-house-alarm-keypad", "");
+    const root = host.attachShadow({ mode: "open" });
+    this._keypad = { host, root, code: "", msg: "", busy: false };
+    this._onKey = (ev) => this._keyPressed(ev);
+    if (document.addEventListener) document.addEventListener("keydown", this._onKey);
+    document.body.appendChild(host);
+    this._renderKeypad();
+    this._armIdle();
+  }
+
+  _closeKeypad() {
+    const k = this._keypad;
+    if (!k) return;
+    this._keypad = null;
+    clearTimeout(this._idle);
+    if (document.removeEventListener) document.removeEventListener("keydown", this._onKey);
+    if (k.host.parentNode) k.host.parentNode.removeChild(k.host);
+  }
+
+  _armIdle() {
+    clearTimeout(this._idle);
+    this._idle = setTimeout(() => this._closeKeypad(), KEYPAD_IDLE_MS);
+  }
+
+  _keyPressed(ev) {
+    const k = this._keypad;
+    if (!k || k.busy) return;
+    if (/^[0-9]$/.test(ev.key) && keypadKind(this._alarmState()) === "number") this._press(ev.key);
+    else if (ev.key === "Backspace" && keypadKind(this._alarmState()) === "number") this._press("del");
+    else if (ev.key === "Enter") this._submit();
+    else if (ev.key === "Escape") this._closeKeypad();
+  }
+
+  _alarmState() {
+    return this._hass && this._hass.states && this._hass.states[this._config.entity];
+  }
+
+  _press(key) {
+    const k = this._keypad;
+    if (!k || k.busy) return;
+    if (key === "del") k.code = k.code.slice(0, -1);
+    else if (key === "clr") k.code = "";
+    else if (k.code.length < CODE_MAX_LENGTH) k.code += key;
+    k.msg = "";
+    this._armIdle();
+    this._renderKeypad();
+  }
+
+  _submit() {
+    const k = this._keypad;
+    if (!k || k.busy) return;
+    const kind = keypadKind(this._alarmState());
+    if (kind !== "none" && !k.code) return;
+    const data = { entity_id: this._config.entity };
+    if (kind !== "none") data.code = k.code;
+    k.busy = true;
+    k.msg = "";
+    this._renderKeypad();
+    const t = strings(this._hass);
+    Promise.resolve()
+      .then(() => this._hass.callService(DOMAIN, "alarm_disarm", data))
+      .then(
+        () => this._closeKeypad(),
+        (err) => {
+          if (this._keypad !== k) return;
+          k.busy = false;
+          k.code = "";
+          k.msg = codeError(err, t);
+          this._armIdle();
+          this._renderKeypad();
+        }
+      );
+  }
+
+  _renderKeypad() {
+    const k = this._keypad;
+    if (!k) return;
+    const t = strings(this._hass);
+    const st = this._alarmState();
+    const kind = keypadKind(st);
+    k.kind = kind;
+    const root = k.root;
+    root.innerHTML = "";
+    const style = el("style");
+    style.textContent = KEYPAD_STYLE;
+    root.appendChild(style);
+    const veil = root.appendChild(el("div", "veil"));
+    veil.addEventListener("click", (ev) => {
+      if (ev.target === veil) this._closeKeypad();
+    });
+    const pad = veil.appendChild(el("div", "pad"));
+    pad.appendChild(el("div", "title", t.keypad.title));
+    pad.appendChild(el("div", "entity", this._config.name || (st && st.attributes && st.attributes.friendly_name) || t.name));
+    if (kind === "number") {
+      pad.appendChild(el("div", k.code ? "dots" : "dots empty", k.code ? k.code.replace(/./g, "●") : t.keypad.code));
+    } else if (kind === "text") {
+      const input = pad.appendChild(el("input"));
+      input.setAttribute("type", "password");
+      input.setAttribute("autocomplete", "off");
+      input.setAttribute("placeholder", t.keypad.code);
+      input.value = k.code;
+      input.addEventListener("input", () => {
+        k.code = input.value;
+        k.msg = "";
+        this._armIdle();
+      });
+    }
+    pad.appendChild(el("div", "msg", k.msg));
+    if (kind === "number") {
+      const keys = pad.appendChild(el("div", "keys"));
+      ["1", "2", "3", "4", "5", "6", "7", "8", "9", "clr", "0", "del"].forEach((key) => {
+        const label = key === "clr" ? t.keypad.clear : key === "del" ? "⌫" : key;
+        const b = keys.appendChild(el("button", key === "clr" ? `small k-${key}` : `k-${key}`, label));
+        if (k.busy) b.setAttribute("disabled", "");
+        b.addEventListener("click", () => this._press(key));
+      });
+    }
+    const actions = pad.appendChild(el("div", "actions"));
+    const cancel = actions.appendChild(el("button", "cancel", t.keypad.cancel));
+    cancel.addEventListener("click", () => this._closeKeypad());
+    const go = actions.appendChild(el("button", "go", t.keypad.disarm));
+    if (k.busy || (kind === "number" && !k.code)) go.setAttribute("disabled", "");
+    go.addEventListener("click", () => this._submit());
   }
 
   _safeUpdate() {
@@ -416,6 +712,8 @@ class HouseAlarmCardEditor extends HTMLElement {
       { name: "entity", selector: { entity: { filter: [{ domain: DOMAIN }] } } },
       { name: "name", selector: { text: {} } },
       { name: "show_since", selector: { boolean: {} } },
+      { name: "keypad_trigger", selector: { entity: {} } },
+      { name: "keypad_users", selector: { text: { multiple: true } } },
     ];
   }
 
@@ -467,6 +765,10 @@ if (typeof module !== "undefined" && module && module.exports) {
     HouseAlarmCardEditor: HouseAlarmCardEditor,
     model: model,
     sinceText: sinceText,
+    keypadKind: keypadKind,
+    triggerTime: triggerTime,
+    shouldOpenKeypad: shouldOpenKeypad,
+    codeError: codeError,
     STRINGS: STRINGS,
   };
 }

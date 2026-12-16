@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Disarm keypad: with `keypad_trigger` (for example a wall display button),
+  a fresh press opens the card's own keypad while the alarm is armed. The
+  code goes to `alarm_control_panel.alarm_disarm`; wrong codes and a locked
+  panel are shown in the keypad. `keypad_users` limits it to some users.
+  Tapping the row still opens Home Assistant's own dialog.
+
 ## 0.1.0 - 2026-12-08
 
 ### Added

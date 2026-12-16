@@ -23,10 +23,13 @@ class FakeEl {
   get textContent() { return this._text + this.children.map((c) => c.textContent).join(""); }
   set innerHTML(v) { this.children = []; this._text = ""; }
   setAttribute(k, v) { this.attributes[k] = String(v); }
+  hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); }
+  attachShadow() { this.shadowRoot = new FakeEl("#shadow"); return this.shadowRoot; }
+  removeChild(c) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; }
   getAttribute(k) { return this.attributes[k]; }
   addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
-  click() { (this.listeners.click || []).forEach((fn) => fn({})); }
-  appendChild(c) { this.children.push(c); return c; }
+  click() { (this.listeners.click || []).forEach((fn) => fn({ target: this })); }
+  appendChild(c) { this.children.push(c); c.parentNode = this; return c; }
   matches(sel) {
     if (sel.startsWith(".")) return sel.slice(1).split(".").every((c) => this.className.split(" ").includes(c));
     return this.tagName === sel.toUpperCase();
@@ -58,9 +61,18 @@ function makeContext(extra = {}) {
       define: (t, c) => { if (registry.has(t)) throw new Error(`already defined: ${t}`); registry.set(t, c); },
       whenDefined: () => new Promise(() => {}),
     },
-    document: { createElement: (t) => { const C = registry.get(t); return C ? new C() : new FakeEl(t); } },
+    document: {
+      createElement: (t) => { const C = registry.get(t); return C ? new C() : new FakeEl(t); },
+      body: new FakeEl("body"),
+      keyListeners: [],
+      addEventListener(type, fn) { if (type === "keydown") this.keyListeners.push(fn); },
+      removeEventListener(type, fn) { this.keyListeners = this.keyListeners.filter((f) => f !== fn); },
+    },
     setInterval: () => 1,
     clearInterval: () => {},
+    timeouts: [],
+    setTimeout(fn, ms) { ctx.timeouts.push({ fn, ms }); return ctx.timeouts.length; },
+    clearTimeout() {},
     Intl, Date, Math, JSON, Number, String, Object, Array, Promise, Error, RegExp, Set, parseFloat, isFinite,
     ...extra,
   };
@@ -297,4 +309,169 @@ test("editor: alarm panels only, drops empty values and the default", () => {
   assert.deepEqual(plain(ed.dispatched[0].detail.config), { type: "custom:house-alarm-card", entity: ID });
   ed._onFormValue({ entity: ID, name: "Haus", show_since: false });
   assert.deepEqual(plain(ed.dispatched[1].detail.config), { type: "custom:house-alarm-card", entity: ID, name: "Haus", show_since: false });
+});
+
+// ------------------------------------------------------------ disarm keypad
+
+const TRIG = "event.walldisplay_taste_4";
+const ago = (s) => new Date(NOW - s * 1000).toISOString();
+
+function hassWith(state, trigger, opts = {}) {
+  const h = mkHass(state, opts);
+  if (trigger !== undefined) {
+    h.states[TRIG] = { entity_id: TRIG, state: trigger, last_changed: opts.trigChanged || trigger, attributes: { event_type: "single_push" } };
+  }
+  h.user = { id: "u1", name: opts.user || "eg-main-walldisplay" };
+  h.calls = [];
+  h.callService = (domain, service, data) => {
+    h.calls.push({ domain, service, data });
+    return opts.reject ? Promise.reject(opts.reject) : Promise.resolve();
+  };
+  return h;
+}
+
+const flush = () => new Promise((r) => setImmediate(r));
+
+function keypadCard(config, hass) {
+  const ctx = loadCard();
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  card.setConfig({ entity: ID, keypad_trigger: TRIG, ...config });
+  card.hass = hass;
+  const pad = () => {
+    const host = ctx.document.body.children[0];
+    return host ? host.shadowRoot.querySelector(".pad") : null;
+  };
+  const key = (k) => pad().querySelector(`.k-${k}`);
+  return { ctx, card, pad, key };
+}
+
+test("keypad: only a fresh trigger opens it, and only while armed", () => {
+  const { shouldOpenKeypad } = loadCard().module.exports;
+  const cfg = { entity: ID, keypad_trigger: TRIG };
+  const open = (h, prev) => shouldOpenKeypad(h, cfg, prev, NOW);
+  assert.equal(open(hassWith("armed_home", ago(5))), true);
+  assert.equal(open(hassWith("armed_away", ago(5))), true);
+  assert.equal(open(hassWith("triggered", ago(5))), true);
+  assert.equal(open(hassWith("disarmed", ago(5))), false);
+  assert.equal(open(hassWith("unavailable", ago(5))), false);
+  assert.equal(open(hassWith("armed_home", ago(120))), false, "stale press");
+  assert.equal(open(hassWith("armed_home", new Date(NOW + 120000).toISOString())), false, "future press");
+  assert.equal(open(hassWith("armed_home", "unavailable", { trigChanged: ago(1) })), false);
+  assert.equal(open(hassWith("armed_home", undefined)), false, "missing trigger entity");
+  assert.equal(shouldOpenKeypad(hassWith("armed_home", ago(5)), { entity: ID }, undefined, NOW), false, "no trigger configured");
+  const h = hassWith("armed_home", ago(5));
+  const sig = `${h.states[TRIG].state}|${h.states[TRIG].last_changed}`;
+  assert.equal(open(h, sig), false, "same press seen before");
+});
+
+test("keypad: a restored old press with a fresh last_changed (HA restart) stays quiet", () => {
+  const { shouldOpenKeypad } = loadCard().module.exports;
+  const h = hassWith("armed_home", ago(3600), { trigChanged: ago(2) });
+  assert.equal(shouldOpenKeypad(h, { entity: ID, keypad_trigger: TRIG }, "old", NOW), false);
+  // Entities whose state is no timestamp use last_changed
+  h.states[TRIG] = { entity_id: TRIG, state: "on", last_changed: ago(2), attributes: {} };
+  assert.equal(shouldOpenKeypad(h, { entity: ID, keypad_trigger: TRIG }, "old", NOW), true);
+});
+
+test("keypad: keypad_users limits who sees it", () => {
+  const { shouldOpenKeypad } = loadCard().module.exports;
+  const cfg = { entity: ID, keypad_trigger: TRIG, keypad_users: ["eg-main-walldisplay"] };
+  assert.equal(shouldOpenKeypad(hassWith("armed_home", ago(5)), cfg, undefined, NOW), true);
+  assert.equal(shouldOpenKeypad(hassWith("armed_home", ago(5), { user: "Yann" }), cfg, undefined, NOW), false);
+  assert.equal(shouldOpenKeypad(hassWith("armed_home", ago(5), { user: "EG-Main-Walldisplay" }), { ...cfg, keypad_users: "eg-main-walldisplay" }, undefined, NOW), true);
+  assert.equal(shouldOpenKeypad(hassWith("armed_home", ago(5)), { ...cfg, keypad_users: [] }, undefined, NOW), true);
+});
+
+test("keypad: kind follows code_format, errors map to plain text", () => {
+  const { keypadKind, codeError, STRINGS } = loadCard().module.exports;
+  assert.equal(keypadKind({ attributes: { code_format: "number" } }), "number");
+  assert.equal(keypadKind({ attributes: { code_format: "text" } }), "text");
+  assert.equal(keypadKind({ attributes: {} }), "none");
+  const t = STRINGS.de;
+  assert.equal(codeError({ translation_key: "alarm_code_invalid", message: "Wrong or missing alarm code" }, t), "Falscher Code");
+  assert.equal(codeError({ translation_key: "alarm_code_locked" }, t), t.keypad.locked);
+  assert.equal(codeError({ code: "home_assistant_error", message: "Boom" }, t), "Boom");
+  assert.equal(codeError(undefined, t), t.keypad.failed);
+});
+
+test("keypad: button press opens it, the code goes to alarm_disarm, success closes it", async () => {
+  const before = hassWith("armed_home", ago(600), { attrs: { code_format: "number" } });
+  const { ctx, card, pad, key } = keypadCard({}, before);
+  assert.equal(ctx.document.body.children.length, 0, "old press on load: no keypad");
+
+  const h = hassWith("armed_home", ago(2), { attrs: { code_format: "number" } });
+  card.hass = h;
+  assert.equal(ctx.document.body.children.length, 1);
+  assert.equal(pad().querySelector(".title").textContent, "Alarm deaktivieren");
+  assert.ok(pad().querySelector(".go").hasAttribute("disabled"), "Disarm needs a code");
+
+  ["9", "9", "clr", "4", "7", "1", "2", "del", "1"].forEach((k) => key(k).click());
+  assert.equal(pad().querySelector(".dots").textContent, "●●●●");
+  assert.ok(!pad().textContent.includes("4711"), "code never shown");
+  pad().querySelector(".go").click();
+  await flush();
+  assert.deepEqual(plain(h.calls), [{ domain: "alarm_control_panel", service: "alarm_disarm", data: { entity_id: ID, code: "4711" } }]);
+  assert.equal(ctx.document.body.children.length, 0, "closed after success");
+
+  // The same press does not open it again
+  card.hass = hassWith("armed_home", h.states[TRIG].state, { attrs: { code_format: "number" } });
+  assert.equal(ctx.document.body.children.length, 0);
+});
+
+test("keypad: wrong code shows the error and clears the entry", async () => {
+  const h = hassWith("armed_away", ago(2), { attrs: { code_format: "number" }, reject: { translation_key: "alarm_code_invalid", message: "x" } });
+  const { ctx, pad, key } = keypadCard({}, h);
+  ["0", "0", "0", "0"].forEach((k) => key(k).click());
+  pad().querySelector(".go").click();
+  await flush();
+  assert.equal(ctx.document.body.children.length, 1, "stays open");
+  assert.equal(pad().querySelector(".msg").textContent, "Falscher Code");
+  assert.equal(pad().querySelector(".dots").textContent, "Code eingeben");
+});
+
+test("keypad: digits from a hardware keyboard, Escape closes", () => {
+  const h = hassWith("armed_home", ago(2), { attrs: { code_format: "number" } });
+  const { ctx, pad } = keypadCard({}, h);
+  const send = (key) => ctx.document.keyListeners.forEach((fn) => fn({ key }));
+  send("1"); send("2"); send("x");
+  assert.equal(pad().querySelector(".dots").textContent, "●●");
+  send("Escape");
+  assert.equal(ctx.document.body.children.length, 0);
+  assert.equal(ctx.document.keyListeners.length, 0);
+});
+
+test("keypad: closes when disarmed elsewhere, after idle time, and with the card", () => {
+  const h = hassWith("armed_home", ago(2), { attrs: { code_format: "number" } });
+  const { ctx, card } = keypadCard({}, h);
+  assert.equal(ctx.document.body.children.length, 1);
+  card.hass = hassWith("disarmed", h.states[TRIG].state, { attrs: { code_format: "number" } });
+  assert.equal(ctx.document.body.children.length, 0);
+
+  const k2 = keypadCard({}, hassWith("armed_home", ago(2), { attrs: { code_format: "number" } }));
+  const idle = k2.ctx.timeouts[k2.ctx.timeouts.length - 1];
+  assert.equal(idle.ms, 60000);
+  idle.fn();
+  assert.equal(k2.ctx.document.body.children.length, 0);
+
+  const k3 = keypadCard({}, hassWith("armed_home", ago(2), { attrs: { code_format: "number" } }));
+  k3.card.disconnectedCallback();
+  assert.equal(k3.ctx.document.body.children.length, 0);
+});
+
+test("keypad: without code_format it is a confirm button that sends no code", async () => {
+  const h = hassWith("armed_home", ago(2));
+  const { ctx, pad } = keypadCard({}, h);
+  assert.equal(pad().querySelector(".keys"), null);
+  pad().querySelector(".go").click();
+  await flush();
+  assert.deepEqual(plain(h.calls[0].data), { entity_id: ID });
+  assert.equal(ctx.document.body.children.length, 0);
+});
+
+test("keypad: tap on the row still opens more-info, never the keypad", () => {
+  const h = hassWith("armed_home", ago(600), { attrs: { code_format: "number" } });
+  const { ctx, card } = keypadCard({}, h);
+  card.shadowRoot.querySelector("ha-card").click();
+  assert.equal(card.dispatched[0].type, "hass-more-info");
+  assert.equal(ctx.document.body.children.length, 0);
 });
