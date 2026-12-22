@@ -3,7 +3,8 @@
  * control panel in a single row: name, since when, and the state as a
  * coloured badge. Tap opens Home Assistant's dialog with the keypad.
  * Optionally a trigger entity (a wall display button, an input_button) opens
- * the card's own disarm keypad on the screen that shows the card.
+ * the card's own disarm keypad on the screen that shows the card, and select
+ * helpers (house mode, season) sit in the row as small chips.
  * https://github.com/yannick80/ha-house-alarm-card
  *
  * Plain custom element, no build step and no dependencies.
@@ -12,9 +13,12 @@
 (function () {
 "use strict";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const CARD = "house-alarm-card";
 const DOMAIN = "alarm_control_panel";
+const MODE_DOMAINS = ["input_select", "select"];
+const MODE_ICON = "mdi:tune-variant";
+const MODE_MISSING_ICON = "mdi:help-circle-outline";
 
 // state -> look. `tone` picks the colour, `alarm` paints the whole row.
 const LOOK = {
@@ -76,6 +80,7 @@ const STRINGS = {
       show_since: "„seit …“ anzeigen",
       keypad_trigger: "Tastenfeld öffnen bei (z. B. Taste am Wanddisplay)",
       keypad_users: "Tastenfeld nur für diese Benutzer (leer = alle)",
+      modes: "Modus-Chips (Auswahl-Helfer, z. B. Hausmodus, Saison)",
     },
   },
   en: {
@@ -113,6 +118,7 @@ const STRINGS = {
       show_since: "Show “since …”",
       keypad_trigger: "Open the keypad on (e.g. a wall display button)",
       keypad_users: "Keypad only for these users (empty = everyone)",
+      modes: "Mode chips (select helpers, e.g. house mode, season)",
     },
   },
 };
@@ -156,6 +162,34 @@ function sinceText(t, now, lang) {
   }
 }
 
+// `modes` as written in the config -> [{ entity, default, icon, icons }]
+function modeList(modes) {
+  if (!Array.isArray(modes)) return [];
+  return modes.map((m) => (typeof m === "string" ? { entity: m } : m)).filter((m) => m && m.entity);
+}
+
+// One chip per mode helper: its current option, grey on the default option,
+// highlighted on any other. Without `default` a chip is never highlighted.
+function modeChips(hass, modes, t) {
+  return modeList(modes).map((m) => {
+    const id = String(m.entity);
+    const st = hass && hass.states && hass.states[id];
+    if (!st) return { entity: id, title: id, label: id, icon: MODE_MISSING_ICON, active: false, off: true };
+    const a = st.attributes || {};
+    const state = String(st.state);
+    const off = state === "unavailable" || state === "unknown";
+    const icons = m.icons && typeof m.icons === "object" ? m.icons : {};
+    return {
+      entity: id,
+      title: a.friendly_name || id,
+      label: off ? t.states[state] : state,
+      icon: (!off && icons[state]) || m.icon || a.icon || MODE_ICON,
+      active: !off && m.default !== undefined && m.default !== null && state !== String(m.default),
+      off,
+    };
+  });
+}
+
 // Everything the card shows, without DOM
 function model(hass, config, now) {
   const t = strings(hass);
@@ -180,7 +214,7 @@ function model(hass, config, now) {
   if (config.show_since !== false && LOOK[state] && isFinite(changed) && changed <= now + 60000) {
     since = fmt(t.since, { v: sinceText(changed, now, langOf(hass)) });
   }
-  return {
+  const data = {
     entity: id,
     name: config.name || a.friendly_name || t.name,
     icon: config.icon || look.icon,
@@ -189,6 +223,10 @@ function model(hass, config, now) {
     label,
     since,
   };
+  // Nothing next to a triggered alarm
+  const chips = look.alarm ? [] : modeChips(hass, config.modes, t);
+  if (chips.length) data.modes = chips;
+  return data;
 }
 
 // ------------------------------------------------------------ keypad logic
@@ -306,6 +344,37 @@ const STYLE = `
     margin-left: auto;
     padding-left: 8px;
   }
+  .modes {
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: auto;
+    padding-left: 8px;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+  }
+  .modes + .state { margin-left: 0; }
+  .chip {
+    flex: none;
+    display: flex;
+    align-items: center;
+    margin-left: 6px;
+    padding: 5px 10px;
+    border-radius: 14px;
+    font-size: 13px;
+    white-space: nowrap;
+    color: var(--secondary-text-color);
+    background: rgba(127, 127, 127, 0.15);
+    --mdc-icon-size: 16px;
+  }
+  .chip:first-child { margin-left: 0; }
+  .chip ha-icon { flex: none; margin-right: 5px; }
+  .chip.active {
+    color: var(--ha-info);
+    background: rgba(3, 155, 229, 0.15);
+    background: color-mix(in srgb, var(--ha-info) 15%, transparent);
+  }
+  .chip.off { color: var(--disabled-text-color, #9e9e9e); }
   .pill {
     display: block;
     font-size: 13px;
@@ -328,7 +397,14 @@ const STYLE = `
   ha-card.alarm .since { color: var(--primary-text-color); }
   @keyframes ha-pulse { 50% { border-color: var(--ha-bad); } }
   @media (prefers-reduced-motion: reduce) { ha-card.alarm { animation: none; } }
+  @container (max-width: 560px) {
+    .chip { padding: 5px 7px; }
+    .chip ha-icon { margin-right: 0; }
+    .chip .txt { display: none; }
+  }
   @container (max-width: 300px) {
+    .modes { display: none; }
+    .modes + .state { margin-left: auto; }
     .since { display: none; }
     .badge { width: 32px; height: 32px; margin-right: 8px; }
     .name { font-size: 15px; }
@@ -423,6 +499,12 @@ class HouseAlarmCard extends HTMLElement {
     if (typeof config !== "object") throw new Error("Invalid configuration");
     if (config.entity && String(config.entity).indexOf(`${DOMAIN}.`) !== 0) {
       throw new Error("'entity' must be an alarm_control_panel entity");
+    }
+    if (config.modes !== undefined && config.modes !== null) {
+      const ok =
+        Array.isArray(config.modes) &&
+        config.modes.every((m) => (typeof m === "string" && m) || (m && typeof m === "object" && typeof m.entity === "string" && m.entity));
+      if (!ok) throw new Error("'modes' must be a list of entities, each an entity ID or an object with 'entity'");
     }
     this._config = { ...config };
     this._signature = "";
@@ -642,6 +724,7 @@ class HouseAlarmCard extends HTMLElement {
     card.style.setProperty("--ha-good", "var(--success-color, #43a047)");
     card.style.setProperty("--ha-warn", "var(--warning-color, #ffa600)");
     card.style.setProperty("--ha-bad", "var(--error-color, #db4437)");
+    card.style.setProperty("--ha-info", "var(--info-color, #039be5)");
     root.appendChild(card);
     return card;
   }
@@ -652,13 +735,28 @@ class HouseAlarmCard extends HTMLElement {
       hint.textContent = data.hint;
       return;
     }
-    const card = this._shell(data.alarm ? "alarm" : "");
+    const card = this._shell(data.alarm ? "alarm" : data.modes ? "has-modes" : "");
     card.style.setProperty("--c", TONES[data.tone]);
     const badge = card.appendChild(el("div", "badge"));
     const i = badge.appendChild(el("ha-icon"));
     i.setAttribute("icon", data.icon);
     card.appendChild(el("div", "name", data.name));
     if (data.since) card.appendChild(el("div", "since", data.since));
+    if (data.modes) {
+      const modes = card.appendChild(el("div", "modes"));
+      data.modes.forEach((m) => {
+        const chip = modes.appendChild(el("div", m.off ? "chip off" : m.active ? "chip active" : "chip"));
+        chip.setAttribute("title", m.off ? m.label : `${m.title}: ${m.label}`);
+        const mi = chip.appendChild(el("ha-icon"));
+        mi.setAttribute("icon", m.icon);
+        chip.appendChild(el("span", "txt", m.label));
+        // The helper's own dialog switches the option; the card calls no service for it.
+        chip.addEventListener("click", (ev) => {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          this._moreInfo(m.entity);
+        });
+      });
+    }
     const state = card.appendChild(el("div", "state"));
     state.appendChild(el("span", "pill", data.label));
     card.addEventListener("click", () => this._moreInfo(data.entity));
@@ -714,7 +812,15 @@ class HouseAlarmCardEditor extends HTMLElement {
       { name: "show_since", selector: { boolean: {} } },
       { name: "keypad_trigger", selector: { entity: {} } },
       { name: "keypad_users", selector: { text: { multiple: true } } },
+      { name: "modes", selector: { entity: { multiple: true, filter: [{ domain: MODE_DOMAINS }] } } },
     ];
+  }
+
+  // The form only picks the helpers; `default`, `icon` and `icons` are YAML.
+  _formData() {
+    const data = { show_since: true, ...this._config };
+    if (Array.isArray(data.modes)) data.modes = modeList(data.modes).map((m) => m.entity);
+    return data;
   }
 
   _render() {
@@ -727,11 +833,17 @@ class HouseAlarmCardEditor extends HTMLElement {
     }
     this._form.hass = this._hass;
     this._form.schema = this._schema();
-    this._form.data = { show_since: true, ...this._config };
+    this._form.data = this._formData();
   }
 
   _onFormValue(value) {
     const config = { ...this._config, ...value };
+    if (Array.isArray(value.modes)) {
+      // Keep the YAML settings of helpers that are still picked
+      const known = Array.isArray(this._config.modes) ? this._config.modes : [];
+      config.modes = value.modes.map((id) => known.find((m) => m && typeof m === "object" && m.entity === id) || id);
+      if (!config.modes.length) delete config.modes;
+    }
     for (const k of Object.keys(config)) {
       const v = config[k];
       if (v === "" || v === undefined || v === null) delete config[k];
@@ -764,6 +876,7 @@ if (typeof module !== "undefined" && module && module.exports) {
     HouseAlarmCard: HouseAlarmCard,
     HouseAlarmCardEditor: HouseAlarmCardEditor,
     model: model,
+    modeChips: modeChips,
     sinceText: sinceText,
     keypadKind: keypadKind,
     triggerTime: triggerTime,

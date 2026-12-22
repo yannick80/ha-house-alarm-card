@@ -25,6 +25,7 @@ Made for wall displays where every row counts, and to sit next to the [House Ope
 [Installation](#installation) ·
 [Add the card](#add-the-card) ·
 [Options](#options) ·
+[Mode chips](#mode-chips) ·
 [For developers](#for-developers)
 <!-- ha-marketplace:exclude-end -->
 
@@ -73,7 +74,7 @@ In HACS, add `https://github.com/yannick80/ha-house-alarm-card` as a custom repo
 ### Manual installation
 
 1. Download `house-alarm-card.js` from the [latest release](https://github.com/yannick80/ha-house-alarm-card/releases/latest) to `config/www/`.
-2. Under **Settings** > **Dashboards** > three dots > **Resources**, add `/local/house-alarm-card.js?v=0.2.0` as **JavaScript module**.
+2. Under **Settings** > **Dashboards** > three dots > **Resources**, add `/local/house-alarm-card.js?v=0.3.0` as **JavaScript module**.
 3. Reload the browser. Raise the `?v=` number after each update.
 <!-- ha-marketplace:exclude-end -->
 
@@ -96,6 +97,39 @@ entity: alarm_control_panel.alarmanlage
 | `show_since` | `true` | `false` hides *since 7:42* |
 | `keypad_trigger` | – | Entity whose change opens the card's own disarm keypad, e.g. a wall display button (`event.…`), an `input_button` or a `button` |
 | `keypad_users` | everyone | Only these Home Assistant users (name or ID) get the keypad |
+| `modes` | – | Select helpers shown as chips in the row, see [Mode chips](#mode-chips) |
+
+## Mode chips
+
+Show the modes your automations depend on, such as a house mode (*Normal*, *Vacation*) or a season, right next to the alarm state:
+
+![Mode chips at 12, 6 and 3 columns, light and dark](docs/preview-modes.png)
+
+```yaml
+type: custom:house-alarm-card
+entity: alarm_control_panel.alarmanlage
+modes:
+  - entity: input_select.hausmodus
+    default: Normal
+    icons:
+      Normal: mdi:home
+      Urlaub: mdi:beach
+      Urlaub abwesend: mdi:airplane
+  - input_select.saison
+```
+
+| Mode option | Default | Description |
+|---|---|---|
+| `entity` | – | **Required.** An `input_select` or `select` entity. A bare entity ID works too |
+| `default` | – | The everyday option. The chip is grey on it and blue on any other; without it the chip is always grey |
+| `icons` | – | Icon per option |
+| `icon` | icon of the entity | Icon for options without their own |
+
+- Tapping a chip opens Home Assistant's dialog of that helper, where you switch the option. The card itself changes nothing.
+- Below 560 px the chips shrink to their icons; below 300 px there is no room and they are hidden.
+- While the alarm is triggered, the chips make way for the alarm.
+- A helper that is missing or unavailable shows as a grey chip.
+- The visual editor picks the helpers; `default` and the icons are set in YAML and survive editing.
 
 ## Disarm keypad on a button press
 

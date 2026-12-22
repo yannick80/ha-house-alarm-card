@@ -475,3 +475,140 @@ test("keypad: tap on the row still opens more-info, never the keypad", () => {
   assert.equal(card.dispatched[0].type, "hass-more-info");
   assert.equal(ctx.document.body.children.length, 0);
 });
+
+// ------------------------------------------------------------ mode chips
+
+const HM = "input_select.hausmodus";
+const SA = "input_select.saison";
+const MODES = [
+  { entity: HM, default: "Normal", icons: { Normal: "mdi:home", Urlaub: "mdi:beach", "Urlaub abwesend": "mdi:airplane" } },
+  SA,
+];
+
+function hassModes(alarm = "disarmed", haus = "Normal", saison = "Winter") {
+  const h = mkHass(alarm);
+  h.states[HM] = { entity_id: HM, state: haus, attributes: { friendly_name: "Hausmodus", icon: "mdi:home-account", options: ["Normal", "Urlaub", "Urlaub abwesend"] } };
+  if (saison !== null) h.states[SA] = { entity_id: SA, state: saison, attributes: { friendly_name: "Saison", icon: "mdi:sun-snowflake-variant" } };
+  return h;
+}
+
+test("modes: without the option the model and the row stay as they were", () => {
+  const { model } = loadCard().module.exports;
+  assert.equal("modes" in model(hassModes(), { entity: ID }, NOW), false);
+  assert.equal("modes" in model(hassModes(), { entity: ID, modes: [] }, NOW), false);
+  const r = render({ entity: ID }, hassModes());
+  assert.equal(r.root.querySelector(".modes"), null);
+  assert.equal(r.root.querySelectorAll(".chip").length, 0);
+});
+
+test("modes: one chip per helper with its state, icon per option, grey on the default", () => {
+  const { model } = loadCard().module.exports;
+  assert.deepEqual(plain(model(hassModes(), { entity: ID, modes: MODES }, NOW).modes), [
+    { entity: HM, title: "Hausmodus", label: "Normal", icon: "mdi:home", active: false, off: false },
+    { entity: SA, title: "Saison", label: "Winter", icon: "mdi:sun-snowflake-variant", active: false, off: false },
+  ]);
+});
+
+test("modes: a state other than `default` is highlighted, without `default` never", () => {
+  const { model } = loadCard().module.exports;
+  const m = plain(model(hassModes("armed_away", "Urlaub abwesend", "Sommer"), { entity: ID, modes: MODES }, NOW).modes);
+  assert.deepEqual(m[0], { entity: HM, title: "Hausmodus", label: "Urlaub abwesend", icon: "mdi:airplane", active: true, off: false });
+  assert.equal(m[1].label, "Sommer");
+  assert.equal(m[1].active, false);
+});
+
+test("modes: icon falls back to the mode's `icon`, the entity's icon, then a generic one", () => {
+  const { model } = loadCard().module.exports;
+  const h = hassModes("disarmed", "Urlaub");
+  const one = (mode) => plain(model(h, { entity: ID, modes: [mode] }, NOW).modes[0].icon);
+  assert.equal(one({ entity: HM, icons: { Normal: "mdi:home" }, icon: "mdi:tag" }), "mdi:tag");
+  assert.equal(one({ entity: HM, icons: { Normal: "mdi:home" } }), "mdi:home-account");
+  delete h.states[HM].attributes.icon;
+  assert.equal(one(HM), "mdi:tune-variant");
+});
+
+test("modes: missing and unavailable helpers are shown as grey chips, never dropped silently", () => {
+  const { model } = loadCard().module.exports;
+  const h = hassModes("disarmed", "unavailable", null);
+  const m = plain(model(h, { entity: ID, modes: MODES }, NOW).modes);
+  assert.deepEqual(m[0], { entity: HM, title: "Hausmodus", label: "Nicht verfügbar", icon: "mdi:home-account", active: false, off: true });
+  assert.deepEqual(m[1], { entity: SA, title: SA, label: SA, icon: "mdi:help-circle-outline", active: false, off: true });
+});
+
+test("modes: hidden while the alarm is triggered", () => {
+  const { model } = loadCard().module.exports;
+  assert.equal("modes" in model(hassModes("triggered", "Urlaub"), { entity: ID, modes: MODES }, NOW), false);
+  const r = render({ entity: ID, modes: MODES }, hassModes("triggered", "Urlaub"));
+  assert.equal(r.cls, "alarm");
+  assert.equal(r.root.querySelectorAll(".chip").length, 0);
+});
+
+test("modes: chips sit between since and the state pill, the active one is marked", () => {
+  const r = render({ entity: ID, modes: MODES }, hassModes("disarmed", "Urlaub"));
+  assert.equal(r.cls, "has-modes");
+  const order = r.root.children.map((c) => c.className);
+  assert.deepEqual(order, ["badge", "name", "since", "modes", "state"]);
+  const chips = r.root.querySelectorAll(".chip");
+  assert.deepEqual(chips.map((c) => c.className), ["chip active", "chip"]);
+  assert.deepEqual(chips.map((c) => c.querySelector(".txt").textContent), ["Urlaub", "Winter"]);
+  assert.deepEqual(chips.map((c) => c.querySelector("ha-icon").getAttribute("icon")), ["mdi:beach", "mdi:sun-snowflake-variant"]);
+  assert.equal(chips[0].getAttribute("title"), "Hausmodus: Urlaub");
+  assert.equal(r.pill, "Deaktiviert");
+});
+
+test("modes: tap on a chip opens that helper's more-info, not the alarm's, and calls no service", () => {
+  const h = hassModes();
+  h.calls = [];
+  h.callService = (...a) => { h.calls.push(a); return Promise.resolve(); };
+  const r = render({ entity: ID, modes: MODES }, h);
+  let stopped = 0;
+  const chip = r.root.querySelectorAll(".chip")[1];
+  chip.listeners.click.forEach((fn) => fn({ target: chip, stopPropagation() { stopped++; } }));
+  assert.equal(stopped, 1);
+  assert.equal(r.card.dispatched.length, 1);
+  assert.equal(r.card.dispatched[0].type, "hass-more-info");
+  assert.equal(r.card.dispatched[0].detail.entityId, SA);
+  r.root.click();
+  assert.equal(r.card.dispatched[1].detail.entityId, ID);
+  assert.equal(h.calls.length, 0);
+});
+
+test("modes: the row re-renders when a helper changes", () => {
+  const ctx = loadCard();
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  card.setConfig({ entity: ID, modes: MODES });
+  card.hass = hassModes();
+  const txt = () => card.shadowRoot.querySelectorAll(".txt").map((c) => c.textContent);
+  assert.deepEqual(txt(), ["Normal", "Winter"]);
+  card.hass = hassModes("disarmed", "Urlaub abwesend", "Sommer");
+  assert.deepEqual(txt(), ["Urlaub abwesend", "Sommer"]);
+});
+
+test("modes: invalid `modes` is rejected", () => {
+  const ctx = loadCard();
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  assert.throws(() => card.setConfig({ entity: ID, modes: "input_select.x" }), /modes/);
+  assert.throws(() => card.setConfig({ entity: ID, modes: [{ default: "Normal" }] }), /modes/);
+  assert.throws(() => card.setConfig({ entity: ID, modes: [42] }), /modes/);
+  card.setConfig({ entity: ID, modes: MODES });
+});
+
+test("modes: narrow cards drop the chip text, very narrow ones have no room for chips", () => {
+  const block = (w) => SOURCE.split(`@container (max-width: ${w}px) {`)[1].split("\n  }\n")[0];
+  assert.match(block(560), /\.chip \.txt \{ display: none; \}/);
+  assert.doesNotMatch(block(560), /\.modes \{ display: none; \}/);
+  assert.match(block(300), /\.modes \{ display: none; \}\n\s*\.modes \+ \.state \{ margin-left: auto; \}/);
+});
+
+test("editor: modes are picked as select helpers, per-mode settings from YAML survive", () => {
+  const ctx = loadCard();
+  const ed = new (ctx.customElements.get("house-alarm-card-editor"))();
+  ed.setConfig({ type: "custom:house-alarm-card", entity: ID, modes: MODES });
+  const field = plain(ed._schema()).find((s) => s.name === "modes");
+  assert.deepEqual(field.selector.entity, { multiple: true, filter: [{ domain: ["input_select", "select"] }] });
+  assert.deepEqual(plain(ed._formData().modes), [HM, SA]);
+  ed._onFormValue({ entity: ID, modes: [SA, HM, "select.neu"] });
+  assert.deepEqual(plain(ed.dispatched[0].detail.config.modes), [SA, MODES[0], "select.neu"]);
+  ed._onFormValue({ entity: ID, modes: [] });
+  assert.equal("modes" in ed.dispatched[1].detail.config, false);
+});

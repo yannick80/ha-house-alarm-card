@@ -18,3 +18,4 @@ shot() { # <output> <width,height> <query>
 
 shot docs/preview.png    1004,370 "lang=en"
 shot docs/preview-de.png 1004,370 "lang=de"
+shot docs/preview-modes.png 992,1224 "lang=en&modes"
