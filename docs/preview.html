@@ -5,7 +5,8 @@
 
      Parameters:  ?lang=en|de, ?modes (mode chips at 12, 6 and 3 columns),
                   ?countdown (a live 60 s arming countdown at 12, 6 and 3
-                  columns, real clock, starts again when it has run out)
+                  columns, real clock, starts again when it has run out),
+                  ?notice (the notice over the page; add &dark for dark)
 
      Regenerate the images from the repo root:  sh docs/render-previews.sh -->
 <html>
@@ -154,6 +155,29 @@
       }, 60000);
     };
     run();
+  }
+
+  // ?notice: the notice a text helper puts on the screen
+  if (new URLSearchParams(location.search).has("notice")) {
+    document.body.textContent = "";
+    document.body.style.display = "block";
+    const dark = new URLSearchParams(location.search).has("dark");
+    const col = document.createElement("div");
+    col.className = `theme ${dark ? "dark" : "light"}`;
+    col.style.minHeight = "100vh";
+    // The notice lives on <body>, so the theme variables must be there too
+    document.body.className = col.className;
+    const card = document.createElement("house-alarm-card");
+    card.style.width = "960px";
+    card.setConfig({ entity: "alarm_control_panel.home", notice: "input_text.notice", modes });
+    col.appendChild(card);
+    document.body.appendChild(col);
+    const h = hass("disarmed", at(8, 7, 42), 0, 1);
+    h.states["input_text.notice"] = {
+      state: lang === "de" ? "Vollschutz nicht möglich | Noch offen: | EG Schlafzimmer Fensterkontakt | UG Büro Fenster" : "Cannot arm away | Still open: | Bedroom window | Office window",
+      last_changed: new Date(NOW - 1000).toISOString(), attributes: {},
+    };
+    card.hass = h;
   }
 </script>
 </body>

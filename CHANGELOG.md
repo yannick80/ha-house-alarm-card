@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
   the row orange, shows *Arming in 0:42* in the badge and a bar that runs out
   with the time. For automations that arm the alarm after a delay; the card
   only shows the timer.
+- Notice on the screen: with `notice`, a text helper's text pops up over the
+  page when an automation changes it, for example which windows are still
+  open. `|` starts a new line. It closes with a tap, after 30 seconds and
+  when the helper is emptied; `keypad_users` limits it too.
 
 ## 0.3.0 - 2026-12-22
 

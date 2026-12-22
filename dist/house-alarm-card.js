@@ -5,7 +5,8 @@
  * Optionally a trigger entity (a wall display button, an input_button) opens
  * the card's own disarm keypad on the screen that shows the card, and select
  * helpers (house mode, season) sit in the row as small chips. A timer helper
- * that runs before an automation arms the alarm is shown as a countdown.
+ * that runs before an automation arms the alarm is shown as a countdown, and
+ * a text helper can put a notice on the screen (e.g. "window still open").
  * https://github.com/yannick80/ha-house-alarm-card
  *
  * Plain custom element, no build step and no dependencies.
@@ -46,6 +47,11 @@ const TRIGGER_WINDOW_MS = 60000;
 // The keypad closes itself after this long without input.
 const KEYPAD_IDLE_MS = 60000;
 const CODE_MAX_LENGTH = 12;
+// A notice text older than this does not pop up (reload, reconnect, restart).
+const NOTICE_WINDOW_MS = 60000;
+// The notice closes itself after this long.
+const NOTICE_SHOW_MS = 30000;
+const NOTICE_ICON = "mdi:alert-circle-outline";
 
 const STRINGS = {
   de: {
@@ -78,6 +84,7 @@ const STRINGS = {
       locked: "Zu viele falsche Codes. Bitte später erneut versuchen.",
       failed: "Deaktivieren fehlgeschlagen",
     },
+    notice_ok: "OK",
     editor: {
       entity: "Alarmanlage",
       name: "Name (leer = Name der Entität)",
@@ -86,6 +93,7 @@ const STRINGS = {
       keypad_users: "Tastenfeld nur für diese Benutzer (leer = alle)",
       modes: "Modus-Chips (Auswahl-Helfer, z. B. Hausmodus, Saison)",
       arming_timer: "Countdown bis zum Scharfschalten (Timer-Helfer)",
+      notice: "Hinweis auf dem Bildschirm (Text-Helfer)",
     },
   },
   en: {
@@ -118,6 +126,7 @@ const STRINGS = {
       locked: "Too many wrong codes. Please try again later.",
       failed: "Disarming failed",
     },
+    notice_ok: "OK",
     editor: {
       entity: "Alarm panel",
       name: "Name (empty = entity name)",
@@ -126,6 +135,7 @@ const STRINGS = {
       keypad_users: "Keypad only for these users (empty = everyone)",
       modes: "Mode chips (select helpers, e.g. house mode, season)",
       arming_timer: "Countdown until arming (timer helper)",
+      notice: "Notice on the screen (text helper)",
     },
   },
 };
@@ -325,6 +335,30 @@ function codeError(err, t) {
   if (key === "alarm_code_invalid" || key === "invalid_code") return t.keypad.wrong;
   if (key === "alarm_code_locked") return t.keypad.locked;
   return (err && err.message) || t.keypad.failed;
+}
+
+// ------------------------------------------------------------ notice logic
+
+// The lines of a notice entity's text: "|" starts a new line, the first line
+// is the heading. Empty, unknown and unavailable mean "no notice".
+function noticeLines(st) {
+  if (!st || st.state === "unavailable" || st.state === "unknown") return [];
+  return String(st.state === undefined || st.state === null ? "" : st.state)
+    .split("|")
+    .map((l) => l.trim())
+    .filter(Boolean);
+}
+
+// Should this hass update pop the notice up? Only a text that has just
+// changed does, for the users the keypad is for.
+function shouldShowNotice(hass, config, prevSig, now) {
+  if (!config.notice || !hass || !hass.states) return false;
+  const st = hass.states[config.notice];
+  if (!st || triggerSignature(st) === prevSig) return false;
+  if (!noticeLines(st).length) return false;
+  const t = Date.parse(st.last_changed);
+  if (!isFinite(t) || now - t > NOTICE_WINDOW_MS || t - now > NOTICE_WINDOW_MS) return false;
+  return userAllowed(hass, config.keypad_users);
 }
 
 // ------------------------------------------------------------ DOM helpers
@@ -529,6 +563,50 @@ const KEYPAD_STYLE = `
   .actions button.go { color: #fff; background: var(--error-color, #db4437); }
 `;
 
+const NOTICE_STYLE = `
+  .veil {
+    position: fixed;
+    top: 0; right: 0; bottom: 0; left: 0;
+    z-index: 9998;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.55);
+    font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, sans-serif));
+  }
+  .box {
+    width: 420px;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    overflow: auto;
+    box-sizing: border-box;
+    padding: 24px;
+    border-radius: 24px;
+    text-align: center;
+    background: var(--ha-card-background, var(--card-background-color, #fff));
+    color: var(--primary-text-color, #212121);
+    border-top: 6px solid var(--warning-color, #ffa600);
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+  }
+  ha-icon { color: var(--warning-color, #ffa600); --mdc-icon-size: 44px; }
+  .title { font-size: 22px; line-height: 1.3; margin: 10px 0 6px; }
+  .line { font-size: 18px; line-height: 1.4; color: var(--secondary-text-color, #727272); margin-top: 6px; }
+  button {
+    font: inherit;
+    font-size: 16px;
+    width: 100%;
+    height: 48px;
+    margin-top: 20px;
+    border: none;
+    cursor: pointer;
+    border-radius: 16px;
+    color: var(--primary-text-color, #212121);
+    background: rgba(127, 127, 127, 0.15);
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:active { background: rgba(127, 127, 127, 0.35); }
+`;
+
 const TONES = {
   good: "var(--ha-good)",
   warn: "var(--ha-warn)",
@@ -579,6 +657,7 @@ class HouseAlarmCard extends HTMLElement {
     if (this._config) {
       this._safeUpdate();
       this._checkKeypad();
+      this._checkNotice();
     }
   }
 
@@ -611,7 +690,54 @@ class HouseAlarmCard extends HTMLElement {
   disconnectedCallback() {
     clearInterval(this._timer);
     this._tick(false);
+    this._closeNotice();
     this._closeKeypad();
+  }
+
+  // ---------------------------------------------------------- notice
+
+  _checkNotice() {
+    const hass = this._hass;
+    const config = this._config;
+    if (!config.notice) return;
+    const prev = this._noticeSig;
+    const st = hass && hass.states && hass.states[config.notice];
+    this._noticeSig = triggerSignature(st);
+    if (this._noticeSig === prev) return;
+    const show = shouldShowNotice(hass, config, prev, Date.now());
+    // A new text replaces the one on screen, an emptied text takes it away
+    this._closeNotice();
+    if (show) this._openNotice(noticeLines(st));
+  }
+
+  _openNotice(lines) {
+    if (this._notice || !document.body) return;
+    const host = document.createElement("div");
+    host.setAttribute("data-house-alarm-notice", "");
+    const root = host.attachShadow({ mode: "open" });
+    this._notice = { host };
+    const style = el("style");
+    style.textContent = NOTICE_STYLE;
+    root.appendChild(style);
+    const veil = root.appendChild(el("div", "veil"));
+    // Nothing to decide here: a tap anywhere puts it away
+    veil.addEventListener("click", () => this._closeNotice());
+    const box = veil.appendChild(el("div", "box"));
+    const icon = box.appendChild(el("ha-icon"));
+    icon.setAttribute("icon", NOTICE_ICON);
+    box.appendChild(el("div", "title", lines[0]));
+    lines.slice(1).forEach((l) => box.appendChild(el("div", "line", l)));
+    box.appendChild(el("button", "ok", strings(this._hass).notice_ok));
+    document.body.appendChild(host);
+    this._noticeTimer = setTimeout(() => this._closeNotice(), NOTICE_SHOW_MS);
+  }
+
+  _closeNotice() {
+    const n = this._notice;
+    if (!n) return;
+    this._notice = null;
+    clearTimeout(this._noticeTimer);
+    if (n.host.parentNode) n.host.parentNode.removeChild(n.host);
   }
 
   // ---------------------------------------------------------- keypad
@@ -911,6 +1037,7 @@ class HouseAlarmCardEditor extends HTMLElement {
       { name: "keypad_users", selector: { text: { multiple: true } } },
       { name: "modes", selector: { entity: { multiple: true, filter: [{ domain: MODE_DOMAINS }] } } },
       { name: "arming_timer", selector: { entity: { filter: [{ domain: TIMER_DOMAIN }] } } },
+      { name: "notice", selector: { entity: { filter: [{ domain: ["input_text", "sensor"] }] } } },
     ];
   }
 
@@ -977,6 +1104,8 @@ if (typeof module !== "undefined" && module && module.exports) {
     modeChips: modeChips,
     sinceText: sinceText,
     countdown: countdown,
+    noticeLines: noticeLines,
+    shouldShowNotice: shouldShowNotice,
     clockText: clockText,
     keypadKind: keypadKind,
     triggerTime: triggerTime,

@@ -27,6 +27,7 @@ Made for wall displays where every row counts, and to sit next to the [House Ope
 [Options](#options) ·
 [Mode chips](#mode-chips) ·
 [Countdown until arming](#countdown-until-arming) ·
+[Notice on the screen](#notice-on-the-screen) ·
 [For developers](#for-developers)
 <!-- ha-marketplace:exclude-end -->
 
@@ -100,6 +101,7 @@ entity: alarm_control_panel.alarmanlage
 | `keypad_users` | everyone | Only these Home Assistant users (name or ID) get the keypad |
 | `modes` | – | Select helpers shown as chips in the row, see [Mode chips](#mode-chips) |
 | `arming_timer` | – | Timer helper that runs before an automation arms the alarm, see [Countdown until arming](#countdown-until-arming) |
+| `notice` | – | Text helper whose text pops up on the screen when it changes, see [Notice on the screen](#notice-on-the-screen) |
 
 ## Mode chips
 
@@ -147,6 +149,22 @@ arming_timer: timer.arming_countdown
 - The card only shows the timer. Starting it, cancelling it and arming the alarm when it finishes is your automation's job.
 - The time left comes from the timer's `finishes_at`, so it is right after a page reload. It relies on the screen's clock being correct.
 - A paused or idle timer shows nothing, and as soon as the alarm is armed the row shows the alarm's own state.
+
+## Notice on the screen
+
+Let an automation tell the person at the wall display why the alarm was not armed, for example because a window is still open:
+
+```yaml
+type: custom:house-alarm-card
+entity: alarm_control_panel.alarmanlage
+notice: input_text.alarm_notice
+```
+
+- When the automation writes a text into the helper, the screen shows it over the page. `|` starts a new line and the first line is the heading: `Cannot arm | Still open: | Bedroom window`.
+- It closes with a tap, after 30 seconds, and when the helper is emptied. Writing the same text again shows nothing new, so let the automation empty the helper first.
+- Only a text that changed in the last 60 seconds pops up, so a reload long after stays quiet.
+- Every screen that shows the card with this option reacts; `keypad_users` limits the notice as well.
+- The card only shows the text and calls no service.
 
 ## Disarm keypad on a button press
 

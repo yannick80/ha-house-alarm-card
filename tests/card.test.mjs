@@ -726,3 +726,101 @@ test("countdown: `arming_timer` must be a timer, the editor offers timers only",
   assert.deepEqual(plain(field.selector), { entity: { filter: [{ domain: "timer" }] } });
   for (const lang of ["de", "en"]) assert.ok(ctx.module.exports.STRINGS[lang].editor.arming_timer, lang);
 });
+
+// ------------------------------------------------------------ notice
+
+const NOTE = "input_text.vollschutz_hinweis";
+const NOTE_TEXT = "Vollschutz nicht möglich | Noch offen: | EG Schlafzimmer Fensterkontakt";
+
+function withNote(hass, text, ageSeconds = 1) {
+  hass.states[NOTE] = { entity_id: NOTE, state: text, last_changed: new Date(NOW - ageSeconds * 1000).toISOString(), attributes: {} };
+  return hass;
+}
+
+function noticeCard(config = {}) {
+  const ctx = loadCard();
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  card.setConfig({ entity: ID, notice: NOTE, ...config });
+  const hosts = () => ctx.document.body.children.filter((c) => c.hasAttribute("data-house-alarm-notice"));
+  return { ctx, card, hosts };
+}
+
+test("notice: `|` splits the text into heading and lines, empty and unknown mean none", () => {
+  const { noticeLines } = loadCard().module.exports;
+  assert.deepEqual(plain(noticeLines({ state: NOTE_TEXT })), ["Vollschutz nicht möglich", "Noch offen:", "EG Schlafzimmer Fensterkontakt"]);
+  assert.deepEqual(plain(noticeLines({ state: " Nur eine Zeile " })), ["Nur eine Zeile"]);
+  for (const state of ["", "  ", " | ", "unknown", "unavailable"]) assert.deepEqual(plain(noticeLines({ state })), [], JSON.stringify(state));
+  assert.deepEqual(plain(noticeLines(undefined)), []);
+});
+
+test("notice: only a text that has just changed pops up", () => {
+  const { shouldShowNotice } = loadCard().module.exports;
+  const cfg = { entity: ID, notice: NOTE };
+  const fresh = withNote(mkHass(), NOTE_TEXT);
+  assert.equal(shouldShowNotice(fresh, cfg, "old", NOW), true);
+  assert.equal(shouldShowNotice(fresh, cfg, undefined, NOW), true, "page loaded right after the press");
+  assert.equal(shouldShowNotice(fresh, cfg, `${NOTE_TEXT}|${fresh.states[NOTE].last_changed}`, NOW), false, "unchanged");
+  assert.equal(shouldShowNotice(withNote(mkHass(), NOTE_TEXT, 120), cfg, undefined, NOW), false, "old text after a reload");
+  assert.equal(shouldShowNotice(withNote(mkHass(), ""), cfg, "old", NOW), false, "emptied");
+  assert.equal(shouldShowNotice(fresh, { entity: ID }, "old", NOW), false, "no option");
+  assert.equal(shouldShowNotice(mkHass(), cfg, "old", NOW), false, "missing entity");
+  const user = (name) => ({ ...fresh, user: { name, id: "1" } });
+  assert.equal(shouldShowNotice(user("ug-main-walldisplay"), { ...cfg, keypad_users: ["ug-main-walldisplay"] }, "old", NOW), true);
+  assert.equal(shouldShowNotice(user("yann"), { ...cfg, keypad_users: ["ug-main-walldisplay"] }, "old", NOW), false);
+});
+
+test("notice: shown over the page with heading and lines, tap or 30 s close it", () => {
+  const { ctx, card, hosts } = noticeCard();
+  card.hass = withNote(mkHass(), "", 300);
+  assert.equal(hosts().length, 0);
+  card.hass = withNote(mkHass(), NOTE_TEXT);
+  assert.equal(hosts().length, 1);
+  const root = hosts()[0].shadowRoot;
+  assert.equal(root.querySelector(".title").textContent, "Vollschutz nicht möglich");
+  assert.deepEqual(root.querySelectorAll(".line").map((l) => l.textContent), ["Noch offen:", "EG Schlafzimmer Fensterkontakt"]);
+  assert.equal(root.querySelector("button").textContent, "OK");
+  assert.equal(root.querySelector("ha-icon").getAttribute("icon"), "mdi:alert-circle-outline");
+  // The same state again (any other entity changed) opens no second one
+  card.hass = withNote(mkHass("disarmed", { changed: at(8, 12, 9) }), NOTE_TEXT);
+  assert.equal(hosts().length, 1);
+  root.querySelector(".veil").click();
+  assert.equal(hosts().length, 0);
+
+  const b = noticeCard();
+  b.card.hass = withNote(mkHass(), NOTE_TEXT);
+  const timer = b.ctx.timeouts.find((t) => t.ms === 30000);
+  assert.ok(timer, "closes by itself");
+  timer.fn();
+  assert.equal(b.hosts().length, 0);
+});
+
+test("notice: an emptied text takes it away, a new text replaces it, the card takes it along", () => {
+  const { card, hosts } = noticeCard();
+  card.hass = withNote(mkHass(), NOTE_TEXT, 3);
+  assert.equal(hosts().length, 1);
+  card.hass = withNote(mkHass(), "", 2);
+  assert.equal(hosts().length, 0);
+  card.hass = withNote(mkHass(), NOTE_TEXT, 1);
+  assert.equal(hosts().length, 1, "the same text after a clear shows again");
+  card.hass = withNote(mkHass(), "Anderer Hinweis", 0);
+  assert.equal(hosts().length, 1);
+  assert.equal(hosts()[0].shadowRoot.querySelector(".title").textContent, "Anderer Hinweis");
+  assert.equal(hosts()[0].shadowRoot.querySelectorAll(".line").length, 0);
+  card.disconnectedCallback();
+  assert.equal(hosts().length, 0);
+});
+
+test("notice: calls no service and leaves the row alone; the editor offers text helpers and sensors", () => {
+  const { ctx, card } = noticeCard();
+  const calls = [];
+  const hass = withNote(mkHass(), NOTE_TEXT);
+  hass.callService = (...a) => calls.push(a);
+  card.hass = hass;
+  assert.equal(card.shadowRoot.querySelector(".pill").textContent, "Deaktiviert");
+  ctx.document.body.children[0].shadowRoot.querySelector(".veil").click();
+  assert.equal(calls.length, 0);
+  const editor = new (ctx.customElements.get("house-alarm-card-editor"))();
+  const field = editor._schema().find((s) => s.name === "notice");
+  assert.deepEqual(plain(field.selector), { entity: { filter: [{ domain: ["input_text", "sensor"] }] } });
+  for (const lang of ["de", "en"]) assert.ok(ctx.module.exports.STRINGS[lang].editor.notice, lang);
+});
