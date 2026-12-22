@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Countdown until arming: with `arming_timer`, a running timer helper turns
+  the row orange, shows *Arming in 0:42* in the badge and a bar that runs out
+  with the time. For automations that arm the alarm after a delay; the card
+  only shows the timer.
+
 ## 0.3.0 - 2026-12-22
 
 ### Added

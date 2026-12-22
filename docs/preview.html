@@ -3,7 +3,9 @@
      ha-card / ha-icon and a mocked hass object. Not Home Assistant itself.
      The clock is fixed to Tuesday, 8 December 2026, 12:10.
 
-     Parameters:  ?lang=en|de, ?modes (mode chips at 12, 6 and 3 columns)
+     Parameters:  ?lang=en|de, ?modes (mode chips at 12, 6 and 3 columns),
+                  ?countdown (a live 60 s arming countdown at 12, 6 and 3
+                  columns, real clock, starts again when it has run out)
 
      Regenerate the images from the repo root:  sh docs/render-previews.sh -->
 <html>
@@ -49,6 +51,7 @@
   });
 
   const NOW = new Date(2026, 11, 8, 12, 10).getTime();
+  const realNow = Date.now.bind(Date);
   Date.now = () => NOW;
   await import("../dist/house-alarm-card.js");
 
@@ -118,6 +121,39 @@
       }
       document.body.appendChild(col);
     }
+  }
+
+  // ?countdown: the arming countdown, live
+  if (new URLSearchParams(location.search).has("countdown")) {
+    Date.now = realNow;
+    document.body.textContent = "";
+    document.body.style.display = "block";
+    const cards = [];
+    for (const cls of ["light", "dark"]) {
+      const col = document.createElement("div");
+      col.className = `theme ${cls}`;
+      for (const width of [960, 470, 230]) {
+        const card = document.createElement("house-alarm-card");
+        card.style.width = `${width}px`;
+        card.setConfig({ entity: "alarm_control_panel.home", arming_timer: "timer.arming", modes });
+        col.appendChild(card);
+        cards.push(card);
+      }
+      document.body.appendChild(col);
+    }
+    const run = () => {
+      const h = hass("disarmed", new Date(realNow() - 3600000).toISOString(), 0, 1);
+      h.states["timer.arming"] = { state: "active", attributes: { duration: "0:01:00", finishes_at: new Date(realNow() + 60000).toISOString() } };
+      cards.forEach((c) => (c.hass = h));
+      // What Home Assistant does when the timer ends: timer idle, alarm armed
+      setTimeout(() => {
+        const done = hass("armed_away", new Date(realNow()).toISOString(), 0, 1);
+        done.states["timer.arming"] = { state: "idle", attributes: { duration: "0:01:00" } };
+        cards.forEach((c) => (c.hass = done));
+        setTimeout(run, 4000);
+      }, 60000);
+    };
+    run();
   }
 </script>
 </body>

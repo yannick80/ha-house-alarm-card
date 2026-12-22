@@ -612,3 +612,117 @@ test("editor: modes are picked as select helpers, per-mode settings from YAML su
   ed._onFormValue({ entity: ID, modes: [] });
   assert.equal("modes" in ed.dispatched[1].detail.config, false);
 });
+
+// ------------------------------------------------------------ arming countdown
+
+const TIMER = "timer.vollschutz_countdown";
+
+// A timer helper that ends `left` seconds after NOW
+function withTimer(hass, left, opts = {}) {
+  hass.states[TIMER] = {
+    entity_id: TIMER,
+    state: opts.state || "active",
+    attributes: { duration: opts.duration || "0:01:00", finishes_at: new Date(NOW + left * 1000).toISOString(), ...(opts.attrs || {}) },
+  };
+  return hass;
+}
+
+test("countdown: without the option or with an idle timer the row stays as it was", () => {
+  const { model } = loadCard().module.exports;
+  const base = plain(model(mkHass(), { entity: ID }, NOW));
+  assert.deepEqual(plain(model(withTimer(mkHass(), 42), { entity: ID }, NOW)), base);
+  for (const state of ["idle", "paused", "unavailable"]) {
+    assert.deepEqual(plain(model(withTimer(mkHass(), 42, { state }), { entity: ID, arming_timer: TIMER }, NOW)), base, state);
+  }
+  assert.deepEqual(plain(model(mkHass(), { entity: ID, arming_timer: TIMER }, NOW)), base, "missing timer");
+});
+
+test("countdown: a running timer shows the seconds left instead of since", () => {
+  const { model, clockText } = loadCard().module.exports;
+  const d = model(withTimer(mkHass(), 42), { entity: ID, arming_timer: TIMER }, NOW);
+  assert.equal(d.label, "Scharf in 0:42");
+  assert.equal(d.since, "");
+  assert.equal(d.tone, "warn");
+  assert.equal(d.icon, "mdi:shield-sync");
+  assert.deepEqual(plain(d.countdown), { left: 42, total: 60 });
+  assert.equal(model(withTimer(mkHass("disarmed", { lang: "en" }), 42), { entity: ID, arming_timer: TIMER }, NOW).label, "Arming in 0:42");
+  assert.equal(clockText(60), "1:00");
+  assert.equal(clockText(125), "2:05");
+  assert.equal(clockText(-3), "0:00");
+});
+
+test("countdown: clamped to the timer's duration, never below zero, partial seconds round up", () => {
+  const { countdown } = loadCard().module.exports;
+  assert.deepEqual(plain(countdown(withTimer(mkHass(), 75), TIMER, NOW)), { left: 60, total: 60 });
+  assert.deepEqual(plain(countdown(withTimer(mkHass(), -5), TIMER, NOW)), { left: 0, total: 60 });
+  assert.deepEqual(plain(countdown(withTimer(mkHass(), 41.2), TIMER, NOW)), { left: 42, total: 60 });
+  assert.deepEqual(plain(countdown(withTimer(mkHass(), 90, { duration: "0:02:00" }), TIMER, NOW)), { left: 90, total: 120 });
+  assert.equal(countdown(withTimer(mkHass(), 42, { attrs: { finishes_at: undefined } }), TIMER, NOW), null);
+});
+
+test("countdown: only while disarmed, an armed or triggered alarm shows its own state", () => {
+  const { model } = loadCard().module.exports;
+  for (const state of ["armed_home", "armed_away", "arming", "pending", "triggered", "unavailable"]) {
+    const d = model(withTimer(mkHass(state), 42), { entity: ID, arming_timer: TIMER }, NOW);
+    assert.equal(d.countdown, undefined, state);
+    assert.notEqual(d.label, "Scharf in 0:42", state);
+  }
+});
+
+test("countdown: the row gets a bar, and the seconds are painted into the same row", () => {
+  const ticks = [];
+  const ctx = makeContext({ module: { exports: {} }, Date: FixedDate, setInterval: (fn, ms) => { ticks.push(ms); return ticks.length; }, clearInterval: (id) => ticks.push(`clear ${id}`) });
+  vm.runInContext(SOURCE, ctx);
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  card.setConfig({ entity: ID, arming_timer: TIMER });
+  card.hass = withTimer(mkHass(), 60);
+  const row = card.shadowRoot.querySelector("ha-card");
+  const pill = row.querySelector(".pill");
+  const bar = row.querySelector(".bar");
+  assert.equal(row.className, "countdown");
+  assert.equal(pill.textContent, "Scharf in 1:00");
+  assert.equal(bar.style.getPropertyValue("width"), "100%");
+  assert.equal(row.querySelector(".since"), null);
+  assert.deepEqual(ticks, [1000], "ticks once a second while it runs");
+
+  card.hass = withTimer(mkHass(), 15);
+  assert.equal(card.shadowRoot.querySelector("ha-card"), row, "no re-render for a second");
+  assert.equal(pill.textContent, "Scharf in 0:15");
+  assert.equal(bar.style.getPropertyValue("width"), "25%");
+  assert.deepEqual(ticks, [1000]);
+
+  // Cancelled or finished: back to the plain row, the second timer stops
+  card.hass = mkHass();
+  const after = card.shadowRoot.querySelector("ha-card");
+  assert.equal(after.className, "");
+  assert.equal(after.querySelector(".bar"), null);
+  assert.equal(after.querySelector(".pill").textContent, "Deaktiviert");
+  assert.deepEqual(ticks, [1000, "clear 1"]);
+});
+
+test("countdown: mode chips stay, the second timer stops with the card", () => {
+  const ticks = [];
+  const ctx = makeContext({ module: { exports: {} }, Date: FixedDate, setInterval: (fn, ms) => { ticks.push(ms); return ticks.length; }, clearInterval: (id) => ticks.push(`clear ${id}`) });
+  vm.runInContext(SOURCE, ctx);
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  card.setConfig({ entity: ID, arming_timer: TIMER, modes: ["input_select.hausmodus"] });
+  const hass = withTimer(mkHass(), 30);
+  hass.states["input_select.hausmodus"] = { entity_id: "input_select.hausmodus", state: "Normal", attributes: { friendly_name: "Hausmodus" } };
+  card.hass = hass;
+  const row = card.shadowRoot.querySelector("ha-card");
+  assert.equal(row.className, "countdown has-modes");
+  assert.equal(row.querySelectorAll(".chip").length, 1);
+  card.disconnectedCallback();
+  assert.ok(ticks.includes("clear 1"));
+});
+
+test("countdown: `arming_timer` must be a timer, the editor offers timers only", () => {
+  const ctx = loadCard();
+  const card = new (ctx.customElements.get("house-alarm-card"))();
+  assert.throws(() => card.setConfig({ entity: ID, arming_timer: "light.flur" }), /arming_timer/);
+  card.setConfig({ entity: ID, arming_timer: TIMER });
+  const editor = new (ctx.customElements.get("house-alarm-card-editor"))();
+  const field = editor._schema().find((s) => s.name === "arming_timer");
+  assert.deepEqual(plain(field.selector), { entity: { filter: [{ domain: "timer" }] } });
+  for (const lang of ["de", "en"]) assert.ok(ctx.module.exports.STRINGS[lang].editor.arming_timer, lang);
+});

@@ -4,7 +4,8 @@
  * coloured badge. Tap opens Home Assistant's dialog with the keypad.
  * Optionally a trigger entity (a wall display button, an input_button) opens
  * the card's own disarm keypad on the screen that shows the card, and select
- * helpers (house mode, season) sit in the row as small chips.
+ * helpers (house mode, season) sit in the row as small chips. A timer helper
+ * that runs before an automation arms the alarm is shown as a countdown.
  * https://github.com/yannick80/ha-house-alarm-card
  *
  * Plain custom element, no build step and no dependencies.
@@ -19,6 +20,8 @@ const DOMAIN = "alarm_control_panel";
 const MODE_DOMAINS = ["input_select", "select"];
 const MODE_ICON = "mdi:tune-variant";
 const MODE_MISSING_ICON = "mdi:help-circle-outline";
+const TIMER_DOMAIN = "timer";
+const COUNTDOWN_ICON = "mdi:shield-sync";
 
 // state -> look. `tone` picks the colour, `alarm` paints the whole row.
 const LOOK = {
@@ -62,6 +65,7 @@ const STRINGS = {
       unknown: "Unbekannt",
     },
     since: "seit {v}",
+    arming_in: "Scharf in {v}",
     no_entity: "Bitte eine Alarmanlage auswählen (alarm_control_panel).",
     missing: "Entität {e} nicht gefunden",
     keypad: {
@@ -81,6 +85,7 @@ const STRINGS = {
       keypad_trigger: "Tastenfeld öffnen bei (z. B. Taste am Wanddisplay)",
       keypad_users: "Tastenfeld nur für diese Benutzer (leer = alle)",
       modes: "Modus-Chips (Auswahl-Helfer, z. B. Hausmodus, Saison)",
+      arming_timer: "Countdown bis zum Scharfschalten (Timer-Helfer)",
     },
   },
   en: {
@@ -100,6 +105,7 @@ const STRINGS = {
       unknown: "Unknown",
     },
     since: "since {v}",
+    arming_in: "Arming in {v}",
     no_entity: "Please pick an alarm panel (alarm_control_panel).",
     missing: "Entity {e} not found",
     keypad: {
@@ -119,6 +125,7 @@ const STRINGS = {
       keypad_trigger: "Open the keypad on (e.g. a wall display button)",
       keypad_users: "Keypad only for these users (empty = everyone)",
       modes: "Mode chips (select helpers, e.g. house mode, season)",
+      arming_timer: "Countdown until arming (timer helper)",
     },
   },
 };
@@ -190,6 +197,35 @@ function modeChips(hass, modes, t) {
   });
 }
 
+// 42 -> "0:42"
+function clockText(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${s % 60 < 10 ? "0" : ""}${s % 60}`;
+}
+
+// "0:01:00" -> 60
+function durationSeconds(v) {
+  const parts = String(v === undefined || v === null ? "" : v).split(":").map(Number);
+  if (!parts.length || parts.some((n) => !isFinite(n))) return NaN;
+  return parts.reduce((sum, n) => sum * 60 + n, 0);
+}
+
+// Seconds left on a running timer helper: { left, total }, else null.
+// The end comes from `finishes_at`, so it is right after a page reload too.
+function countdown(hass, id, now) {
+  if (!id) return null;
+  const st = hass && hass.states && hass.states[id];
+  if (!st || st.state !== "active") return null;
+  const a = st.attributes || {};
+  const end = Date.parse(a.finishes_at);
+  if (!isFinite(end)) return null;
+  const total = durationSeconds(a.duration);
+  let left = Math.max(0, Math.ceil((end - now) / 1000));
+  // A display clock that runs behind must not show more than the timer has
+  if (total > 0 && left > total) left = total;
+  return { left, total: total > 0 ? total : left };
+}
+
 // Everything the card shows, without DOM
 function model(hass, config, now) {
   const t = strings(hass);
@@ -223,6 +259,15 @@ function model(hass, config, now) {
     label,
     since,
   };
+  // An automation is about to arm: the row counts down instead of "since"
+  const cd = state === "disarmed" ? countdown(hass, config.arming_timer, now) : null;
+  if (cd) {
+    data.icon = config.icon || COUNTDOWN_ICON;
+    data.tone = "warn";
+    data.label = fmt(t.arming_in, { v: clockText(cd.left) });
+    data.since = "";
+    data.countdown = cd;
+  }
   // Nothing next to a triggered alarm
   const chips = look.alarm ? [] : modeChips(hass, config.modes, t);
   if (chips.length) data.modes = chips;
@@ -298,6 +343,7 @@ const STYLE = `
     min-height: 56px;
     box-sizing: border-box;
     overflow: hidden;
+    position: relative;
     padding: 0 10px;
     display: flex;
     align-items: center;
@@ -385,6 +431,20 @@ const STYLE = `
     background: rgba(127, 127, 127, 0.15);
     background: color-mix(in srgb, var(--c) 15%, transparent);
   }
+  ha-card.countdown {
+    background: rgba(255, 166, 0, 0.12);
+    background: color-mix(in srgb, var(--ha-warn) 12%, var(--ha-card-background, var(--card-background-color, #fff)));
+  }
+  ha-card.countdown .pill { font-weight: 500; font-variant-numeric: tabular-nums; }
+  .bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 4px;
+    background: var(--c);
+    transition: width 1s linear;
+  }
+  @media (prefers-reduced-motion: reduce) { .bar { transition: none; } }
   ha-card.alarm {
     background: rgba(219, 68, 55, 0.3);
     background: color-mix(in srgb, var(--ha-bad) 28%, var(--ha-card-background, var(--card-background-color, #fff)));
@@ -506,6 +566,9 @@ class HouseAlarmCard extends HTMLElement {
         config.modes.every((m) => (typeof m === "string" && m) || (m && typeof m === "object" && typeof m.entity === "string" && m.entity));
       if (!ok) throw new Error("'modes' must be a list of entities, each an entity ID or an object with 'entity'");
     }
+    if (config.arming_timer && String(config.arming_timer).indexOf(`${TIMER_DOMAIN}.`) !== 0) {
+      throw new Error("'arming_timer' must be a timer entity");
+    }
     this._config = { ...config };
     this._signature = "";
     if (this._hass) this._safeUpdate();
@@ -541,10 +604,13 @@ class HouseAlarmCard extends HTMLElement {
     this._timer = setInterval(() => {
       if (this._hass && this._config) this._safeUpdate();
     }, 60000);
+    // Back on the page while a countdown runs: pick the seconds up again
+    if (this._hass && this._config) this._safeUpdate();
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    this._tick(false);
     this._closeKeypad();
   }
 
@@ -708,10 +774,36 @@ class HouseAlarmCard extends HTMLElement {
 
   _update() {
     const data = model(this._hass, this._config, Date.now());
-    const sig = JSON.stringify(data);
-    if (sig === this._signature) return;
+    this._tick(!!data.countdown);
+    // The seconds of a countdown are painted into the row that is there,
+    // so the bar can glide and nothing flickers once a second.
+    const sig = JSON.stringify(data.countdown ? { ...data, label: "", countdown: true } : data);
+    if (sig === this._signature) {
+      if (data.countdown) this._paintCountdown(data);
+      return;
+    }
     this._signature = sig;
     this._render(data);
+  }
+
+  // Once a second while a countdown runs, otherwise the minute timer is enough
+  _tick(on) {
+    if (on && !this._second) {
+      this._second = setInterval(() => {
+        if (this._hass && this._config) this._safeUpdate();
+      }, 1000);
+    } else if (!on && this._second) {
+      clearInterval(this._second);
+      this._second = null;
+    }
+  }
+
+  _paintCountdown(data) {
+    const c = this._cd;
+    if (!c) return;
+    const cd = data.countdown;
+    c.pill.textContent = data.label;
+    c.bar.style.setProperty("width", `${cd.total > 0 ? Math.round((cd.left / cd.total) * 1000) / 10 : 0}%`);
   }
 
   _shell(cls) {
@@ -730,12 +822,13 @@ class HouseAlarmCard extends HTMLElement {
   }
 
   _render(data) {
+    this._cd = null;
     if (data.hint) {
       const hint = this._shell("hint");
       hint.textContent = data.hint;
       return;
     }
-    const card = this._shell(data.alarm ? "alarm" : data.modes ? "has-modes" : "");
+    const card = this._shell(data.alarm ? "alarm" : [data.countdown ? "countdown" : "", data.modes ? "has-modes" : ""].filter(Boolean).join(" "));
     card.style.setProperty("--c", TONES[data.tone]);
     const badge = card.appendChild(el("div", "badge"));
     const i = badge.appendChild(el("ha-icon"));
@@ -758,7 +851,11 @@ class HouseAlarmCard extends HTMLElement {
       });
     }
     const state = card.appendChild(el("div", "state"));
-    state.appendChild(el("span", "pill", data.label));
+    const pill = state.appendChild(el("span", "pill", data.label));
+    if (data.countdown) {
+      this._cd = { pill, bar: card.appendChild(el("div", "bar")) };
+      this._paintCountdown(data);
+    }
     card.addEventListener("click", () => this._moreInfo(data.entity));
   }
 
@@ -813,6 +910,7 @@ class HouseAlarmCardEditor extends HTMLElement {
       { name: "keypad_trigger", selector: { entity: {} } },
       { name: "keypad_users", selector: { text: { multiple: true } } },
       { name: "modes", selector: { entity: { multiple: true, filter: [{ domain: MODE_DOMAINS }] } } },
+      { name: "arming_timer", selector: { entity: { filter: [{ domain: TIMER_DOMAIN }] } } },
     ];
   }
 
@@ -878,6 +976,8 @@ if (typeof module !== "undefined" && module && module.exports) {
     model: model,
     modeChips: modeChips,
     sinceText: sinceText,
+    countdown: countdown,
+    clockText: clockText,
     keypadKind: keypadKind,
     triggerTime: triggerTime,
     shouldOpenKeypad: shouldOpenKeypad,

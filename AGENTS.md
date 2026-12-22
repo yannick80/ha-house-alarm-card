@@ -53,6 +53,10 @@ README.md, CHANGELOG.md, LICENSE
   more-info on tap (`stopPropagation`, so the row's tap stays the alarm's);
   no service call. Grey on `default`, `--ha-info` otherwise, hidden on
   `alarm`. Container query: ≤ 560 px icons only, ≤ 300 px hidden.
+- Countdown (`arming_timer`, a timer helper): shown only while the timer is
+  `active` and the alarm `disarmed`; time left from `finishes_at`, clamped to
+  0…`duration`. The card never starts, cancels or finishes the timer. While
+  it runs, a 1 s interval repaints pill and bar in place (no re-render).
 - One row: fixed 56 px in sections (`rows: 1`, min and max 1). Narrow
   (< 300 px, container query) hides *since*.
 - Look per state in `LOOK` (icon, tone good/warn/bad, `alarm` for the red
@@ -72,3 +76,4 @@ Keypad check: `docs/keypad-demo.html` (mock hass, code 4711, `?dark`,
 
 Visual check: `docs/preview.html` with mocked `ha-card`/`ha-icon`, light and
 dark, clock fixed to Tuesday 8 Dec 2026 12:10 (`sh docs/render-previews.sh`).
+`?countdown` runs a live 60 s arming countdown with the real clock.
