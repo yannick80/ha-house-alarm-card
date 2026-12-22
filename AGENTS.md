@@ -49,6 +49,10 @@ README.md, CHANGELOG.md, LICENSE
   no `<dialog>`), so the card's re-renders and its container query never
   touch it. It closes on success, 60 s idle, cancel, Escape, outside tap,
   disarm elsewhere and disconnect.
+- Mode chips (`modes`, select helpers) only show state and open the helper's
+  more-info on tap (`stopPropagation`, so the row's tap stays the alarm's);
+  no service call. Grey on `default`, `--ha-info` otherwise, hidden on
+  `alarm`. Container query: ≤ 560 px icons only, ≤ 300 px hidden.
 - One row: fixed 56 px in sections (`rows: 1`, min and max 1). Narrow
   (< 300 px, container query) hides *since*.
 - Look per state in `LOOK` (icon, tone good/warn/bad, `alarm` for the red

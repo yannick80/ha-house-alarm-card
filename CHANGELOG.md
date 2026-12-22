@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Mode chips: with `modes`, select helpers (`input_select`, `select`) such as
+  a house mode or a season sit in the row as chips with their current option.
+  A chip is grey on its `default` option and blue on any other; `icons` sets
+  an icon per option. Tapping a chip opens the helper's own dialog. Below
+  560 px the chips show only their icons, below 300 px and while the alarm is
+  triggered they are hidden.
+
 ## 0.2.0 - 2026-12-16
 
 ### Added
