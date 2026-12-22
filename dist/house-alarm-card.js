@@ -13,7 +13,7 @@
 (function () {
 "use strict";
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 const CARD = "house-alarm-card";
 const DOMAIN = "alarm_control_panel";
 const MODE_DOMAINS = ["input_select", "select"];
