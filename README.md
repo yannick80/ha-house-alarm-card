@@ -26,6 +26,8 @@ Made for wall displays where every row counts, and to sit next to the [House Ope
 [Add the card](#add-the-card) ·
 [Options](#options) ·
 [Mode chips](#mode-chips) ·
+[Countdown until arming](#countdown-until-arming) ·
+[Notice on the screen](#notice-on-the-screen) ·
 [For developers](#for-developers)
 <!-- ha-marketplace:exclude-end -->
 
@@ -74,7 +76,7 @@ In HACS, add `https://github.com/yannick80/ha-house-alarm-card` as a custom repo
 ### Manual installation
 
 1. Download `house-alarm-card.js` from the [latest release](https://github.com/yannick80/ha-house-alarm-card/releases/latest) to `config/www/`.
-2. Under **Settings** > **Dashboards** > three dots > **Resources**, add `/local/house-alarm-card.js?v=0.3.0` as **JavaScript module**.
+2. Under **Settings** > **Dashboards** > three dots > **Resources**, add `/local/house-alarm-card.js?v=0.4.0` as **JavaScript module**.
 3. Reload the browser. Raise the `?v=` number after each update.
 <!-- ha-marketplace:exclude-end -->
 
@@ -98,6 +100,8 @@ entity: alarm_control_panel.alarmanlage
 | `keypad_trigger` | – | Entity whose change opens the card's own disarm keypad, e.g. a wall display button (`event.…`), an `input_button` or a `button` |
 | `keypad_users` | everyone | Only these Home Assistant users (name or ID) get the keypad |
 | `modes` | – | Select helpers shown as chips in the row, see [Mode chips](#mode-chips) |
+| `arming_timer` | – | Timer helper that runs before an automation arms the alarm, see [Countdown until arming](#countdown-until-arming) |
+| `notice` | – | Text helper whose text pops up on the screen when it changes, see [Notice on the screen](#notice-on-the-screen) |
 
 ## Mode chips
 
@@ -130,6 +134,37 @@ modes:
 - While the alarm is triggered, the chips make way for the alarm.
 - A helper that is missing or unavailable shows as a grey chip.
 - The visual editor picks the helpers; `default` and the icons are set in YAML and survive editing.
+
+## Countdown until arming
+
+If an automation gives you time to leave before it arms the alarm, let it run that time as a timer helper, and the row counts it down:
+
+```yaml
+type: custom:house-alarm-card
+entity: alarm_control_panel.alarmanlage
+arming_timer: timer.arming_countdown
+```
+
+- While the timer is active and the alarm is disarmed, the badge reads *Arming in 0:42*, the row turns orange and a bar along its bottom runs out with the time.
+- The card only shows the timer. Starting it, cancelling it and arming the alarm when it finishes is your automation's job.
+- The time left comes from the timer's `finishes_at`, so it is right after a page reload. It relies on the screen's clock being correct.
+- A paused or idle timer shows nothing, and as soon as the alarm is armed the row shows the alarm's own state.
+
+## Notice on the screen
+
+Let an automation tell the person at the wall display why the alarm was not armed, for example because a window is still open:
+
+```yaml
+type: custom:house-alarm-card
+entity: alarm_control_panel.alarmanlage
+notice: input_text.alarm_notice
+```
+
+- When the automation writes a text into the helper, the screen shows it over the page. `|` starts a new line and the first line is the heading: `Cannot arm | Still open: | Bedroom window`.
+- It closes with a tap, after 30 seconds, and when the helper is emptied. Writing the same text again shows nothing new, so let the automation empty the helper first.
+- Only a text that changed in the last 60 seconds pops up, so a reload long after stays quiet.
+- Every screen that shows the card with this option reacts; `keypad_users` limits the notice as well.
+- The card only shows the text and calls no service.
 
 ## Disarm keypad on a button press
 
